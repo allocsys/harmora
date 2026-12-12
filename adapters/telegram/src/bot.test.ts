@@ -19,7 +19,10 @@ function setup() {
   registry.register(provider);
   const store = new InMemoryUserStore();
   const dispatch = createBot({
-    api: async (method, params = {}) => void sent.push({ method, params }),
+    api: async (method, params = {}) => {
+      sent.push({ method, params });
+      return { message_id: 100 };
+    },
     engine: new RecommendationEngine({ registry, store, random: () => 0 }),
     store,
     log: () => {},
@@ -31,7 +34,10 @@ function setup() {
       message: { message_id: id, from: { id: 7, language_code: lang }, chat: { id: 7, type }, text },
     });
   const press = (data: string) =>
-    dispatch({ update_id: ++id, callback_query: { id: "cb", from: { id: 7 }, data } });
+    dispatch({
+      update_id: ++id,
+      callback_query: { id: "cb", from: { id: 7 }, data, message: { message_id: 100, chat: { id: 7, type: "private" } } },
+    });
   const profile = async () => store.getProfile((await store.findUserByAccount("telegram", "7")) ?? "");
   const texts = () => sent.map((s) => String(s.params.text));
   return { sent, store, say, press, profile, texts };
@@ -46,16 +52,24 @@ test("onboards, saves favorites, suggests songs and records a rating", async () 
 
   sent.length = 0;
   await say("/suggest@HarmoraBot");
-  const songs = sent.filter((s) => s.params.reply_markup);
-  assert.ok(songs.length > 0, texts().join("\n"));
-  const [rating, link] = songs[0]!.params.reply_markup.inline_keyboard;
+  // One message for the whole batch: sent once, then edited.
+  assert.equal(sent.filter((s) => s.method === "sendMessage").length, 1);
+  const first = sent.at(-1)!;
+  assert.equal(first.method, "editMessageText", texts().join("\n"));
+  const [link, rating, nav] = first.params.reply_markup.inline_keyboard;
+  assert.match(link[0].url, /^https:\/\/www\.youtube\.com\/results\?search_query=/);
   assert.equal(rating.length, 5);
   assert.ok(Buffer.byteLength(rating[4].callback_data) <= 64);
-  assert.match(link[0].url, /^https:\/\/www\.youtube\.com\/results\?search_query=/);
+  assert.equal(nav[0].callback_data, "p:1");
 
+  sent.length = 0;
   await press(rating[4].callback_data);
   const userId = (await profile())!.userId;
   assert.equal((await store.listRatings(userId))[0]?.value, 5);
+  assert.match(sent.at(-1)!.params.text, /\n2 \/ \d+$/);
+
+  await press("p:0");
+  assert.equal(sent.at(-1)!.params.reply_markup.inline_keyboard[1][4].text, "✅ 5");
   await press("r:unknown:3");
   assert.match(texts().at(-1)!, /no longer know/);
 });

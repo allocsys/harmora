@@ -233,7 +233,8 @@ export class RecommendationEngine {
           item.providerWeight = Math.max(item.providerWeight, weight);
           const tags = [...new Set([...item.track.tags, ...track.tags])];
           const year = item.track.year ?? track.year;
-          item.track = { ...item.track, ...(year !== undefined ? { year } : {}), tags, externalIds: { ...track.externalIds, ...item.track.externalIds } };
+          const artworkUrl = item.track.artworkUrl ?? track.artworkUrl;
+          item.track = { ...item.track, ...(year !== undefined ? { year } : {}), ...(artworkUrl !== undefined ? { artworkUrl } : {}), tags, externalIds: { ...track.externalIds, ...item.track.externalIds } };
         }
         item.sources.add(kind);
         item.reasons.set(JSON.stringify(reason), reason);

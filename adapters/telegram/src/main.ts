@@ -78,6 +78,14 @@ async function retry(method: string, params: Record<string, unknown>): Promise<b
   return false;
 }
 
+void api("setMyCommands", {
+  commands: [
+    { command: "suggest", description: "Get songs (add a mood if you like)" },
+    { command: "help", description: "What I can do" },
+    { command: "delete", description: "Erase my data" },
+  ],
+}).catch((error) => console.error(message(error)));
+
 if (publicUrl) {
   const set = await retry("setWebhook", {
     url: `${publicUrl}${WEBHOOK_PATH}`,

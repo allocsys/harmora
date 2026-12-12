@@ -6,7 +6,11 @@ const en = {
   welcome:
     "Hi! I suggest music you might like.\n\nSend me some artists you love, separated by commas.\nExample: Googoosh, Ebi, Coldplay",
   help: "/suggest [mood] - get songs (mood: happy, sad, calm, energetic, romantic, focus, or any tag)\n/avoid <artist> - never suggest an artist\n/country <code> - local charts, e.g. /country IR\n/delete - erase all your data\n\nSend artist names any time to add favorites. Rate songs with 1-5 so I learn your taste.",
-  saved: "Saved. Send /suggest whenever you want songs.",
+  saved: "Saved ✅",
+  suggestButton: "🎵 Suggest songs",
+  back: "‹ Back",
+  next: "Next ›",
+  more: "🔄 More songs",
   searching: "Looking for songs…",
   nothing: "I couldn't find anything new. Add more artists or try another mood.",
   trouble: "Some music sources are not answering, so results may be limited.",
@@ -20,14 +24,17 @@ const en = {
   expired: "I no longer know that song. Send /suggest for new ones.",
   error: "Something went wrong. Please try again.",
   listen: "▶️ YouTube",
-  because: "Why",
 };
 
 const fa: typeof en = {
   welcome:
     "سلام! من آهنگ‌هایی پیشنهاد می‌کنم که شاید دوست داشته باشی.\n\nچند خواننده‌ی محبوبت را با ویرگول بنویس.\nمثال: گوگوش، ابی، داریوش",
   help: "/suggest [حال‌وهوا] - پیشنهاد آهنگ (happy, sad, calm, energetic, romantic, focus)\n/avoid <خواننده> - دیگر پیشنهاد نده\n/country <کد> - آهنگ‌های محبوب کشور، مثل /country IR\n/delete - پاک کردن همه‌ی اطلاعاتت\n\nهر وقت خواستی اسم خواننده بفرست. با امتیاز ۱ تا ۵ سلیقه‌ات را یاد می‌گیرم.",
-  saved: "ذخیره شد. برای پیشنهاد آهنگ /suggest را بفرست.",
+  saved: "ذخیره شد ✅",
+  suggestButton: "🎵 آهنگ پیشنهاد بده",
+  back: "قبلی",
+  next: "بعدی",
+  more: "🔄 آهنگ‌های بیشتر",
   searching: "دارم دنبال آهنگ می‌گردم…",
   nothing: "چیز تازه‌ای پیدا نکردم. خواننده‌های بیشتری اضافه کن.",
   trouble: "بعضی منابع موسیقی جواب نمی‌دهند، شاید نتیجه‌ها کم باشد.",
@@ -41,7 +48,6 @@ const fa: typeof en = {
   expired: "این آهنگ را دیگر ندارم. دوباره /suggest را بفرست.",
   error: "مشکلی پیش آمد. دوباره تلاش کن.",
   listen: "▶️ یوتیوب",
-  because: "دلیل",
 };
 
 export const TEXT: Readonly<Record<Lang, typeof en>> = { en, fa };
@@ -50,11 +56,11 @@ export function describeReason(reason: RecommendationReason, lang: Lang): string
   const isFa = lang === "fa";
   switch (reason.kind) {
     case "similar-track":
-      return isFa ? `شبیه ${reason.seed.title}` : `similar to ${reason.seed.title}`;
+      return isFa ? `شبیه ${reason.seed.title}` : `Similar to ${reason.seed.title}`;
     case "similar-artist":
-      return isFa ? `شبیه ${reason.seed}` : `fans of ${reason.seed}`;
+      return isFa ? `چون ${reason.seed} را دوست داری` : `Because you like ${reason.seed}`;
     case "favorite-artist":
-      return isFa ? `از ${reason.artist}` : `more from ${reason.artist}`;
+      return isFa ? "از خواننده‌ای که دوست داری" : "From an artist you like";
     case "tag":
       return isFa ? `سبک ${reason.tag}` : `${reason.tag} you like`;
     case "mood":

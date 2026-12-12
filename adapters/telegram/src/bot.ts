@@ -5,7 +5,8 @@ import { TEXT, describeReason } from "./text.ts";
 import type { Lang } from "./text.ts";
 
 const PLATFORM = "telegram";
-const SONGS_PER_REQUEST = 5;
+const SONGS_PER_REQUEST = 8;
+const MAX_DECKS = 500;
 const MAX_ARTISTS = 50;
 const MAX_NAME_LENGTH = 100;
 
@@ -34,23 +35,67 @@ function addNames(current: readonly string[], added: readonly string[]): string[
   return [...byKey.values()].slice(-MAX_ARTISTS);
 }
 
-function songMessage(song: Recommendation, lang: Lang): string {
-  const why = song.reasons.slice(0, 2).map((r) => describeReason(r, lang)).join(" · ");
-  return `🎵 ${song.track.artist} — ${song.track.title}\n${TEXT[lang].because}: ${why}`;
+/** One batch of suggestions, browsed inside a single message. */
+interface Deck {
+  readonly songs: readonly Recommendation[];
+  readonly ratings: Map<string, number>;
+  readonly lang: Lang;
+  index: number;
 }
 
-function songButtons(song: Recommendation, lang: Lang): Button[][] {
-  const query = encodeURIComponent(`${song.track.artist} ${song.track.title}`);
-  return [
-    [1, 2, 3, 4, 5].map((n) => ({ text: `${n}⭐`, callback_data: `r:${song.songId}:${n}` })),
-    [{ text: TEXT[lang].listen, url: `https://www.youtube.com/results?search_query=${query}` }],
-  ];
+const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** The text, cover and buttons of the song the deck is on. */
+function card(deck: Deck) {
+  const { songs, index, lang, ratings } = deck;
+  const song = songs[index]!;
+  const t = TEXT[lang];
+  const { track } = song;
+  const reason = song.reasons[0];
+  const rated = ratings.get(song.songId);
+  const query = encodeURIComponent(`${track.artist} ${track.title}`);
+  const nav: Button[] = [];
+  if (index > 0) nav.push({ text: t.back, callback_data: `p:${index - 1}` });
+  nav.push(
+    index < songs.length - 1
+      ? { text: t.next, callback_data: `p:${index + 1}` }
+      : { text: t.more, callback_data: "go" },
+  );
+  return {
+    text:
+      `<b>${escapeHtml(track.title)}</b>\n${escapeHtml(track.artist)}\n\n` +
+      (reason ? `<i>${escapeHtml(describeReason(reason, lang))}</i>\n` : "") +
+      `${index + 1} / ${songs.length}`,
+    parse_mode: "HTML",
+    link_preview_options: track.artworkUrl
+      ? { url: track.artworkUrl, prefer_large_media: true, show_above_text: true }
+      : { is_disabled: true },
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: t.listen, url: `https://www.youtube.com/results?search_query=${query}` }],
+        [1, 2, 3, 4, 5].map((n) => ({ text: rated === n ? `✅ ${n}` : `${n}⭐`, callback_data: `r:${song.songId}:${n}` })),
+        nav,
+      ],
+    },
+  };
 }
 
 /** Turns Telegram updates into engine calls. Holds no music logic of its own. */
 export function createBot({ api, engine, store, log = console.error }: BotOptions) {
   // Updates from one person run in order, so two messages can't create two profiles.
   const queues = new Map<number, Promise<void>>();
+
+  // In memory only: after a restart, "next" simply fetches a fresh batch.
+  const decks = new Map<string, Deck>();
+
+  async function edit(chatId: number, messageId: number, content: Record<string, unknown>): Promise<void> {
+    try {
+      await api("editMessageText", { chat_id: chatId, message_id: messageId, ...content });
+    } catch (error) {
+      // Tapping the same button twice changes nothing, which Telegram reports as an error.
+      if (!(error instanceof Error && error.message.includes("not modified"))) throw error;
+    }
+  }
 
   const send = (chatId: number, text: string, buttons?: Button[][]) =>
     api("sendMessage", {
@@ -80,7 +125,8 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
       await send(chatId, TEXT[lang].needArtists);
       return;
     }
-    await send(chatId, TEXT[lang].searching);
+    const placeholder = (await send(chatId, TEXT[lang].searching)) as { message_id: number };
+    const messageId = placeholder.message_id;
     const { songs, failures } = await engine.recommend(profile.userId, {
       count: SONGS_PER_REQUEST,
       ...(mood !== "" ? { mood } : {}),
@@ -89,9 +135,14 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
       const { error } = failure;
       log(`${failure.providerId}: ${error instanceof Error ? error.message : String(error)}`);
     }
-    if (failures.length > 0 && songs.length < SONGS_PER_REQUEST) await send(chatId, TEXT[lang].trouble);
-    if (songs.length === 0) await send(chatId, TEXT[lang].nothing);
-    for (const song of songs) await send(chatId, songMessage(song, lang), songButtons(song, lang));
+    if (songs.length === 0) {
+      const text = failures.length > 0 ? TEXT[lang].trouble : TEXT[lang].nothing;
+      return void (await edit(chatId, messageId, { text }));
+    }
+    const deck: Deck = { songs, ratings: new Map(), lang, index: 0 };
+    if (decks.size >= MAX_DECKS) decks.delete(decks.keys().next().value!);
+    decks.set(`${chatId}:${messageId}`, deck);
+    await edit(chatId, messageId, card(deck));
   }
 
   async function onMessage(message: Message, user: TelegramUser, text: string): Promise<void> {
@@ -105,7 +156,7 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
       if (names.length === 0) return;
       const profile = await ensureProfile(user);
       await engine.updateProfile(profile.userId, { favoriteArtists: addNames(profile.favoriteArtists, names) });
-      await send(chatId, t.saved);
+      await send(chatId, t.saved, [[{ text: t.suggestButton, callback_data: "go" }]]);
       return;
     }
 
@@ -138,17 +189,41 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
 
   async function onCallback(query: CallbackQuery): Promise<void> {
     const t = TEXT[langOf(query.from)];
-    const answer = (text: string) => api("answerCallbackQuery", { callback_query_id: query.id, text });
-    const match = /^r:([\w-]+):([1-5])$/.exec(query.data ?? "");
+    const answer = (text?: string) =>
+      api("answerCallbackQuery", { callback_query_id: query.id, ...(text ? { text } : {}) });
+    const data = query.data ?? "";
+    const chatId = query.message?.chat.id;
+    const messageId = query.message?.message_id;
+    const deck = decks.get(`${chatId}:${messageId}`);
+
+    const page = /^p:(\d{1,2})$/.exec(data);
+    if (data === "go" || page) {
+      await answer();
+      if (chatId === undefined || messageId === undefined) return;
+      const index = Number(page?.[1]);
+      if (deck && page && index < deck.songs.length) {
+        deck.index = index;
+        return void (await edit(chatId, messageId, card(deck)));
+      }
+      return suggest(chatId, query.from, "");
+    }
+
+    const match = /^r:([\w-]+):([1-5])$/.exec(data);
     const profile = await findProfile(query.from);
     if (!match?.[1] || !profile) return void (await answer(t.expired));
+    const value = Number(match[2]) as RatingValue;
     try {
-      await engine.recordRating(profile.userId, match[1], Number(match[2]) as RatingValue);
+      await engine.recordRating(profile.userId, match[1], value);
     } catch (error) {
       if (error instanceof UnknownSongError) return void (await answer(t.expired));
       throw error;
     }
-    await answer(`${t.rated} ${match[2]}⭐`);
+    await answer(`${t.rated} ${value}⭐`);
+    if (!deck || chatId === undefined || messageId === undefined) return;
+    deck.ratings.set(match[1], value);
+    // Rating a song moves on to the next one.
+    if (deck.songs[deck.index]?.songId === match[1] && deck.index < deck.songs.length - 1) deck.index++;
+    await edit(chatId, messageId, card(deck));
   }
 
   async function handle(update: Update): Promise<void> {

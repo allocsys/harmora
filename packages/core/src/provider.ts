@@ -282,6 +282,7 @@ function mergeTracks(a: Track, b: Track): Track {
   const country = a.country ?? b.country;
   const language = a.language ?? b.language;
   const year = a.year ?? b.year;
+  const artworkUrl = a.artworkUrl ?? b.artworkUrl;
   return {
     title: a.title,
     artist: a.artist,
@@ -289,6 +290,7 @@ function mergeTracks(a: Track, b: Track): Track {
     ...(country !== undefined ? { country } : {}),
     ...(language !== undefined ? { language } : {}),
     ...(year !== undefined ? { year } : {}),
+    ...(artworkUrl !== undefined ? { artworkUrl } : {}),
     externalIds: { ...b.externalIds, ...a.externalIds },
   };
 }
