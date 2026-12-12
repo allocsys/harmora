@@ -1,0 +1,154 @@
+import type { StoredRating, StoredSong, UserId, UserProfile, UserStore } from "@harmora/core";
+
+/**
+ * The part of a Postgres client this store needs. A `pg` Pool or Client fits
+ * as is, so this package depends on no particular driver or host.
+ */
+export interface Queryable {
+  query(text: string, values?: unknown[]): Promise<{ rows: unknown[] }>;
+}
+
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS harmora_users (
+     user_id text PRIMARY KEY,
+     profile jsonb NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS harmora_songs (
+     user_id text NOT NULL REFERENCES harmora_users ON DELETE CASCADE,
+     song_id text NOT NULL,
+     track jsonb NOT NULL,
+     PRIMARY KEY (user_id, song_id)
+   )`,
+  `CREATE TABLE IF NOT EXISTS harmora_ratings (
+     user_id text NOT NULL REFERENCES harmora_users ON DELETE CASCADE,
+     song_id text NOT NULL,
+     track jsonb NOT NULL,
+     value smallint NOT NULL CHECK (value BETWEEN 1 AND 5),
+     rated_at bigint NOT NULL,
+     PRIMARY KEY (user_id, song_id)
+   )`,
+  `CREATE TABLE IF NOT EXISTS harmora_accounts (
+     platform text NOT NULL,
+     account_id text NOT NULL,
+     user_id text NOT NULL REFERENCES harmora_users ON DELETE CASCADE,
+     PRIMARY KEY (platform, account_id)
+   )`,
+];
+
+const FOREIGN_KEY_VIOLATION = "23503";
+
+type Row = Record<string, unknown>;
+
+/** Persistent `UserStore` on Postgres. Call `migrate` once before first use. */
+export class PostgresUserStore implements UserStore {
+  readonly #db: Queryable;
+
+  constructor(db: Queryable) {
+    this.#db = db;
+  }
+
+  /** Creates missing tables. Safe to run on every start. */
+  async migrate(): Promise<void> {
+    for (const statement of SCHEMA) await this.#db.query(statement);
+  }
+
+  async createUser(profile: UserProfile): Promise<void> {
+    const rows = await this.#rows(
+      `INSERT INTO harmora_users (user_id, profile) VALUES ($1, $2)
+       ON CONFLICT DO NOTHING RETURNING user_id`,
+      [profile.userId, JSON.stringify(profile)],
+    );
+    if (rows.length === 0) throw new Error(`User already exists: ${profile.userId}`);
+  }
+
+  async getProfile(userId: UserId): Promise<UserProfile | undefined> {
+    const [row] = await this.#rows(`SELECT profile FROM harmora_users WHERE user_id = $1`, [userId]);
+    return row?.profile as UserProfile | undefined;
+  }
+
+  async saveSongs(userId: UserId, songs: readonly StoredSong[]): Promise<void> {
+    if (songs.length === 0) return;
+    // One statement, so a batch is saved whole or not at all. Later entries win.
+    const unique = [...new Map(songs.map((s) => [s.songId, s])).values()];
+    await this.#forUser(
+      userId,
+      `INSERT INTO harmora_songs (user_id, song_id, track)
+       SELECT $1, item->>'songId', item->'track' FROM jsonb_array_elements($2::jsonb) AS item
+       ON CONFLICT (user_id, song_id) DO UPDATE SET track = EXCLUDED.track`,
+      [userId, JSON.stringify(unique)],
+    );
+  }
+
+  async getSong(userId: UserId, songId: string): Promise<StoredSong | undefined> {
+    const [row] = await this.#rows(`SELECT track FROM harmora_songs WHERE user_id = $1 AND song_id = $2`, [
+      userId,
+      songId,
+    ]);
+    return row && { songId, track: row.track as StoredSong["track"] };
+  }
+
+  async saveRating(userId: UserId, rating: StoredRating): Promise<void> {
+    await this.#forUser(
+      userId,
+      `INSERT INTO harmora_ratings (user_id, song_id, track, value, rated_at) VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (user_id, song_id)
+       DO UPDATE SET track = EXCLUDED.track, value = EXCLUDED.value, rated_at = EXCLUDED.rated_at`,
+      [userId, rating.songId, JSON.stringify(rating.track), rating.value, rating.ratedAt],
+    );
+  }
+
+  async listRatings(userId: UserId): Promise<readonly StoredRating[]> {
+    const rows = await this.#rows(
+      `SELECT song_id, track, value, rated_at FROM harmora_ratings WHERE user_id = $1 ORDER BY rated_at, song_id`,
+      [userId],
+    );
+    return rows.map((row) => ({
+      songId: row.song_id as string,
+      track: row.track as StoredRating["track"],
+      value: Number(row.value) as StoredRating["value"],
+      // Drivers return bigint as a string to avoid losing precision.
+      ratedAt: Number(row.rated_at),
+    }));
+  }
+
+  async deleteUser(userId: UserId): Promise<void> {
+    // Songs, ratings and accounts go with it through ON DELETE CASCADE.
+    await this.#db.query(`DELETE FROM harmora_users WHERE user_id = $1`, [userId]);
+  }
+
+  async linkAccount(userId: UserId, platform: string, accountId: string): Promise<void> {
+    await this.#forUser(
+      userId,
+      `INSERT INTO harmora_accounts (platform, account_id, user_id) VALUES ($2, $3, $1)
+       ON CONFLICT DO NOTHING`,
+      [userId, platform, accountId],
+    );
+    if ((await this.findUserByAccount(platform, accountId)) !== userId) {
+      throw new Error(`Account already linked: ${platform}`);
+    }
+  }
+
+  async findUserByAccount(platform: string, accountId: string): Promise<UserId | undefined> {
+    const [row] = await this.#rows(
+      `SELECT user_id FROM harmora_accounts WHERE platform = $1 AND account_id = $2`,
+      [platform, accountId],
+    );
+    return row?.user_id as string | undefined;
+  }
+
+  async #rows(text: string, values: unknown[]): Promise<Row[]> {
+    return (await this.#db.query(text, values)).rows as Row[];
+  }
+
+  /** Runs a write that references a user, naming the user if they don't exist. */
+  async #forUser(userId: UserId, text: string, values: unknown[]): Promise<void> {
+    try {
+      await this.#db.query(text, values);
+    } catch (error) {
+      if ((error as { code?: unknown }).code === FOREIGN_KEY_VIOLATION) {
+        throw new Error(`Unknown user: ${userId}`, { cause: error });
+      }
+      throw error;
+    }
+  }
+}

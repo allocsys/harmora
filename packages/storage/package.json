@@ -12,5 +12,8 @@
   },
   "dependencies": {
     "@harmora/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3"
   }
 }
