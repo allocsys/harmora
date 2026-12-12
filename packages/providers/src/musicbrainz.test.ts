@@ -154,6 +154,40 @@ test("errors, bad limits and a missing userAgent are rejected", async () => {
   assert.throws(() => createMusicBrainzProvider({ userAgent: " " }), /userAgent/);
 });
 
+test("retries a 503 with backoff and then succeeds", async () => {
+  const calls: number[] = [];
+  const clock = { time: 0 };
+  const responses = [
+    new Response("busy", { status: 503 }),
+    new Response("busy", { status: 503, headers: { "retry-after": "3" } }),
+    new Response(JSON.stringify({ recordings: [] }), { status: 200 }),
+  ];
+  const provider = createMusicBrainzProvider({
+    userAgent: "Harmora-test/0.0 (test@example.com)",
+    fetch: (async () => {
+      calls.push(clock.time);
+      return responses.shift()!;
+    }) as typeof fetch,
+    now: () => clock.time,
+    sleep: async (ms) => {
+      clock.time += ms;
+    },
+  });
+  assert.deepEqual(await need(provider.search).call(provider, "q", 5), []);
+  // 2000ms backoff, then the server's Retry-After of 3s; the 1100ms spacing is already covered.
+  assert.deepEqual(calls, [0, 2000, 5000]);
+});
+
+test("gives up after maxRetries and never retries other errors", async () => {
+  const busy = make({}, { status: 503, options: { maxRetries: 1 } });
+  await assert.rejects(() => need(busy.provider.search).call(busy.provider, "q", 5), MusicBrainzError);
+  assert.equal(busy.calls.length, 2);
+
+  const missing = make({}, { status: 404 });
+  await assert.rejects(() => need(missing.provider.search).call(missing.provider, "q", 5), MusicBrainzError);
+  assert.equal(missing.calls.length, 1);
+});
+
 test("plugs into ProviderRegistry.queryArtistInfo", async () => {
   const registry = new ProviderRegistry();
   registry.register(make({ artists: [googoosh] }).provider);
