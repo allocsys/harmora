@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { ProviderRegistry } from "@harmora/core";
+import { MusicBrainzError, createMusicBrainzProvider } from "./index.ts";
+import type { MusicBrainzOptions } from "./index.ts";
+
+interface Call {
+  readonly url: URL;
+  readonly headers: Headers;
+  readonly at: number;
+}
+
+function make(body: unknown, extra: { status?: number; options?: Partial<MusicBrainzOptions> } = {}) {
+  const calls: Call[] = [];
+  const clock = { time: 1000 };
+  const impl = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    calls.push({
+      url: new URL(input instanceof Request ? input.url : input),
+      headers: new Headers(init?.headers),
+      at: clock.time,
+    });
+    const text = typeof body === "string" ? body : JSON.stringify(body);
+    return new Response(text, { status: extra.status ?? 200 });
+  };
+  const provider = createMusicBrainzProvider({
+    userAgent: "Harmora-test/0.0 (test@example.com)",
+    fetch: impl as typeof fetch,
+    now: () => clock.time,
+    sleep: async (ms) => {
+      clock.time += ms;
+    },
+    ...extra.options,
+  });
+  return { provider, calls, clock };
+}
+
+function need<T>(fn: T | undefined): T {
+  assert.ok(fn, "capability missing");
+  return fn;
+}
+
+const googoosh = {
+  id: "a-1",
+  score: 100,
+  name: "Googoosh",
+  "sort-name": "Googoosh",
+  country: "IR",
+  aliases: [{ name: "گوگوش" }, { name: "Googoosh" }, { name: "Faegheh Atashin" }],
+  tags: [
+    { name: "pop", count: 1 },
+    { name: "persian", count: 3 },
+    { name: "wrong", count: 0 },
+  ],
+};
+
+test("artistInfo maps country, aliases and tags and identifies the client", async () => {
+  const { provider, calls } = make({ artists: [googoosh] });
+
+  assert.deepEqual(await need(provider.artistInfo).call(provider, "Googoosh"), {
+    name: "Googoosh",
+    aliases: ["گوگوش", "Faegheh Atashin"],
+    tags: ["persian", "pop"],
+    country: "IR",
+    externalIds: { musicbrainz: "a-1" },
+  });
+  const call = calls[0];
+  assert.equal(call?.url.pathname, "/ws/2/artist");
+  assert.equal(call?.url.searchParams.get("fmt"), "json");
+  assert.equal(call?.url.searchParams.get("query"), 'artist:"Googoosh" OR alias:"Googoosh"');
+  assert.equal(call?.headers.get("user-agent"), "Harmora-test/0.0 (test@example.com)");
+});
+
+test("artistInfo matches Persian aliases across letter variants", async () => {
+  const artist = { id: "a-2", score: 90, name: "Kiosk", aliases: [{ name: "کیوسک" }] };
+  const { provider } = make({ artists: [artist] });
+  // Typed with Arabic kaf and yeh.
+  const info = await need(provider.artistInfo).call(provider, "كيوسك");
+  assert.equal(info?.name, "Kiosk");
+});
+
+test("artistInfo ignores fuzzy hits and placeholder countries", async () => {
+  const fuzzy = make({ artists: [{ id: "x", score: 100, name: "Googoosh Tribute Band" }] });
+  assert.equal(await need(fuzzy.provider.artistInfo).call(fuzzy.provider, "Googoosh"), undefined);
+
+  const worldwide = make({ artists: [{ id: "w", score: 100, name: "Band", country: "XW" }] });
+  const info = await need(worldwide.provider.artistInfo).call(worldwide.provider, "Band");
+  assert.equal(info?.country, undefined);
+
+  const blank = make({ artists: [googoosh] });
+  assert.equal(await need(blank.provider.artistInfo).call(blank.provider, "  "), undefined);
+  assert.equal(blank.calls.length, 0);
+});
+
+test("tracksByTag and search map recordings with full artist credits", async () => {
+  const body = {
+    recordings: [
+      {
+        id: "r-1",
+        title: "Duet",
+        "artist-credit": [
+          { name: "A", joinphrase: " feat. " },
+          { artist: { name: "B" } },
+        ],
+        tags: [{ name: "pop", count: 2 }],
+      },
+      { id: "r-2", title: "No artist" },
+    ],
+  };
+  const { provider, calls } = make(body);
+
+  assert.deepEqual(await need(provider.tracksByTag).call(provider, "persian", 5), [
+    { title: "Duet", artist: "A feat. B", tags: ["persian", "pop"], externalIds: { musicbrainz: "r-1" } },
+  ]);
+  const found = await need(provider.search).call(provider, 'duet: "live" AND (x)', 5);
+  assert.deepEqual(found[0]?.tags, ["pop"]);
+
+  assert.equal(calls[0]?.url.pathname, "/ws/2/recording");
+  assert.equal(calls[0]?.url.searchParams.get("query"), 'tag:"persian"');
+  assert.equal(calls[1]?.url.searchParams.get("query"), 'duet\\: \\"live\\" and \\(x\\)');
+});
+
+test("concurrent requests are spaced at least 1100 ms apart", async () => {
+  const { provider, calls, clock } = make({ recordings: [] });
+  const search = need(provider.search);
+
+  await Promise.all(["a", "b", "c"].map((q) => search.call(provider, q, 1)));
+  assert.deepEqual(
+    calls.map((c) => c.at),
+    [1000, 2100, 3200],
+  );
+
+  // After an idle period there is nothing to wait for.
+  clock.time = 10_000;
+  await search.call(provider, "d", 1);
+  assert.equal(calls[3]?.at, 10_000);
+});
+
+test("errors, bad limits and a missing userAgent are rejected", async () => {
+  const limited = make({ error: "rate limit" }, { status: 503 });
+  await assert.rejects(
+    () => need(limited.provider.search).call(limited.provider, "q", 5),
+    (error: unknown) => error instanceof MusicBrainzError && error.status === 503,
+  );
+
+  const garbled = make("<html>");
+  await assert.rejects(() => need(garbled.provider.search).call(garbled.provider, "q", 5), MusicBrainzError);
+
+  const { provider, calls } = make({});
+  await assert.rejects(() => need(provider.search).call(provider, "q", 101), RangeError);
+  await assert.rejects(() => need(provider.tracksByTag).call(provider, "pop", 0), RangeError);
+  assert.equal(calls.length, 0);
+
+  assert.throws(() => createMusicBrainzProvider({ userAgent: " " }), /userAgent/);
+});
+
+test("plugs into ProviderRegistry.queryArtistInfo", async () => {
+  const registry = new ProviderRegistry();
+  registry.register(make({ artists: [googoosh] }).provider);
+  const result = await registry.queryArtistInfo("گوگوش");
+  assert.deepEqual(result.sources, ["musicbrainz"]);
+  assert.equal(result.info?.country, "IR");
+});
