@@ -20,6 +20,14 @@ pnpm install
 pnpm check   # typecheck + tests
 ```
 
+## Try it on live data
+
+```sh
+LASTFM_API_KEY=your-key pnpm smoke "Googoosh" "Ebi"
+```
+
+Without a key it uses MusicBrainz only.
+
 ## Workflow
 
 Work on a branch, open a pull request, and merge only when CI is green.
