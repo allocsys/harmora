@@ -17,7 +17,11 @@ importers:
 
   packages/core: {}
 
-  packages/providers: {}
+  packages/providers:
+    dependencies:
+      '@harmora/core':
+        specifier: workspace:*
+        version: link:../core
 
   packages/storage: {}
 
