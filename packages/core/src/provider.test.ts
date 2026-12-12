@@ -101,3 +101,43 @@ test("duplicates within one provider count once", async () => {
   assert.equal(candidates.length, 1);
   assert.equal(candidates[0]?.weight, 1);
 });
+
+test("tracks sharing an external ID merge even when names differ (e.g. Latin vs Persian script)", async () => {
+  const registry = new ProviderRegistry();
+  registry.register(
+    fake("lastfm", [track("Hello", "Googoosh", { externalIds: { musicbrainz: "mbid-1" } })]),
+  );
+  registry.register(
+    fake("mb", [
+      track("سلام", "گوگوش", { country: "IR", language: "fa", externalIds: { musicbrainz: "mbid-1" } }),
+    ]),
+  );
+
+  const { candidates } = await registry.queryTracks("search", "q", 5);
+  assert.equal(candidates.length, 1);
+  assert.deepEqual(candidates[0]?.sources, ["lastfm", "mb"]);
+  assert.equal(candidates[0]?.track.country, "IR");
+  assert.equal(candidates[0]?.track.language, "fa");
+});
+
+test("later same-name tracks join a candidate that was merged via external ID", async () => {
+  const registry = new ProviderRegistry();
+  registry.register(fake("a", [track("Hello", "Googoosh", { externalIds: { musicbrainz: "m1" } })]));
+  registry.register(fake("b", [track("سلام", "گوگوش", { externalIds: { musicbrainz: "m1" } })]));
+  registry.register(fake("c", [track("سلام", "گوگوش")]));
+
+  const { candidates } = await registry.queryTracks("search", "q", 5);
+  assert.equal(candidates.length, 1);
+  assert.deepEqual(candidates[0]?.sources, ["a", "b", "c"]);
+});
+
+test("different external IDs with the same names still merge by name; blank IDs are ignored", async () => {
+  const registry = new ProviderRegistry();
+  registry.register(fake("a", [track("T", "A", { externalIds: { musicbrainz: "" } })]));
+  registry.register(fake("b", [track("t", "a", { externalIds: { musicbrainz: "" } })]));
+  registry.register(fake("c", [track("Other", "B", { externalIds: { musicbrainz: "" } })]));
+
+  const { candidates } = await registry.queryTracks("search", "q", 5);
+  assert.equal(candidates.length, 2);
+  assert.deepEqual(candidates[0]?.sources, ["a", "b"]);
+});

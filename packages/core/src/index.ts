@@ -8,4 +8,5 @@ export type {
   TrackCapability,
   TrackQueryResult,
 } from "./provider.ts";
-export { ProviderRegistry, trackKey } from "./provider.ts";
+export { normalizeText, trackKey } from "./normalize.ts";
+export { ProviderRegistry } from "./provider.ts";
