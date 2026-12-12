@@ -7,7 +7,7 @@ The engine is platform-agnostic. Telegram, a website or a mobile app are thin ad
 ## Layout
 
 - `packages/core`: recommendation engine (profiles, scoring, feedback)
-- `packages/providers`: music data sources behind a common interface (Last.fm first)
+- `packages/providers`: music data sources behind a common interface (Last.fm and MusicBrainz)
 - `packages/storage`: storage interface with in-memory and database implementations
 - `adapters/`: platform plugins (Telegram, and others later)
 

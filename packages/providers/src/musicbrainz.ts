@@ -1,0 +1,240 @@
+import { normalizeText } from "@harmora/core";
+import type { ArtistInfo, Provider, Track } from "@harmora/core";
+
+const DEFAULT_BASE_URL = "https://musicbrainz.org/ws/2/";
+const DEFAULT_TIMEOUT_MS = 10_000;
+/** MusicBrainz allows about one request per second per client; stay just under. */
+const DEFAULT_MIN_INTERVAL_MS = 1100;
+const MAX_LIMIT = 100;
+const ARTIST_MATCHES = 10;
+/** Placeholder "countries" MusicBrainz uses for worldwide, Europe and unknown. */
+const NON_COUNTRIES = new Set(["XW", "XE", "XU"]);
+
+export interface MusicBrainzOptions {
+  /**
+   * Identifies the application, as MusicBrainz requires, e.g.
+   * "Harmora/0.1 (https://github.com/allocsys/harmora)".
+   */
+  readonly userAgent: string;
+  /** Injectable for tests or proxies. Defaults to the global fetch. */
+  readonly fetch?: typeof fetch;
+  readonly baseUrl?: string;
+  readonly timeoutMs?: number;
+  /**
+   * Minimum time between request starts. Lower it only for a mirror that
+   * permits it. The limit is per provider instance, so share one instance.
+   */
+  readonly minIntervalMs?: number;
+  /** Clock and timer, injectable for tests. */
+  readonly now?: () => number;
+  readonly sleep?: (ms: number) => Promise<void>;
+}
+
+/** Thrown for failed or unreadable MusicBrainz responses. */
+export class MusicBrainzError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "MusicBrainzError";
+    this.status = status;
+  }
+}
+
+type Json = Record<string, unknown>;
+
+function isRecord(value: unknown): value is Json {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function str(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+}
+
+function records(value: unknown): Json[] {
+  return Array.isArray(value) ? value.filter(isRecord) : [];
+}
+
+/** Tag names, most voted first. Tags voted down to zero or below are dropped. */
+function tagNames(raw: unknown): string[] {
+  return records(raw)
+    .map((tag) => ({ name: str(tag.name), count: typeof tag.count === "number" ? tag.count : 1 }))
+    .filter((tag): tag is { name: string; count: number } => tag.name !== undefined && tag.count > 0)
+    .sort((a, b) => b.count - a.count)
+    .map((tag) => tag.name);
+}
+
+/** The full credited name, e.g. "A feat. B". */
+function creditedArtist(raw: unknown): string | undefined {
+  const credit = records(raw)
+    .map((part) => {
+      const name = typeof part.name === "string" ? part.name : isRecord(part.artist) ? part.artist.name : "";
+      const join = typeof part.joinphrase === "string" ? part.joinphrase : "";
+      return `${String(name ?? "")}${join}`;
+    })
+    .join("");
+  return str(credit);
+}
+
+function toTrack(raw: Json, extraTags: readonly string[] = []): Track | undefined {
+  const title = str(raw.title);
+  const artist = creditedArtist(raw["artist-credit"]);
+  if (title === undefined || artist === undefined) return undefined;
+  const id = str(raw.id);
+  return {
+    title,
+    artist,
+    tags: [...new Set([...extraTags, ...tagNames(raw.tags)])],
+    externalIds: id === undefined ? {} : { musicbrainz: id },
+  };
+}
+
+function toTracks(data: unknown, extraTags?: readonly string[]): Track[] {
+  return records(isRecord(data) ? data.recordings : undefined)
+    .map((raw) => toTrack(raw, extraTags))
+    .filter((track): track is Track => track !== undefined);
+}
+
+function aliasNames(raw: Json): string[] {
+  return records(raw.aliases)
+    .map((alias) => str(alias.name))
+    .filter((name): name is string => name !== undefined);
+}
+
+/**
+ * Picks the highest-scoring result whose name, sort name or an alias equals the
+ * query after normalization. Fuzzy hits are ignored: attaching another artist's
+ * country and aliases is worse than knowing nothing.
+ */
+function bestArtist(data: unknown, query: string): Json | undefined {
+  const wanted = normalizeText(query);
+  const score = (raw: Json): number => Number(raw.score) || 0;
+  return records(isRecord(data) ? data.artists : undefined)
+    .filter((raw) =>
+      [str(raw.name), str(raw["sort-name"]), ...aliasNames(raw)].some(
+        (name) => name !== undefined && normalizeText(name) === wanted,
+      ),
+    )
+    .sort((a, b) => score(b) - score(a))[0];
+}
+
+function toArtistInfo(raw: Json): ArtistInfo | undefined {
+  const name = str(raw.name);
+  if (name === undefined) return undefined;
+
+  const seen = new Set([normalizeText(name)]);
+  const aliases = aliasNames(raw).filter((alias) => {
+    const key = normalizeText(alias);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+
+  const country = str(raw.country)?.toUpperCase();
+  const id = str(raw.id);
+  return {
+    name,
+    aliases,
+    tags: tagNames(raw.tags),
+    ...(country !== undefined && !NON_COUNTRIES.has(country) ? { country } : {}),
+    externalIds: id === undefined ? {} : { musicbrainz: id },
+  };
+}
+
+/** A quoted Lucene phrase; inside quotes only backslash and quote are special. */
+function phrase(value: string): string {
+  return `"${value.replace(/[\\"]/g, "\\$&")}"`;
+}
+
+/** Escapes Lucene syntax and lowercases operators so user text is only text. */
+function escapeQuery(value: string): string {
+  return value
+    .replace(/[+\-!(){}[\]^"~*?:\\/&|]/g, "\\$&")
+    .replace(/\b(AND|OR|NOT)\b/g, (operator) => operator.toLowerCase());
+}
+
+function checkLimit(limit: number): number {
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) {
+    throw new RangeError(`limit must be an integer between 1 and ${MAX_LIMIT}, got ${limit}`);
+  }
+  return limit;
+}
+
+/**
+ * MusicBrainz data provider: artist origin and aliases (including other
+ * scripts), tag picks and recording search. Needs no API key. Requests are
+ * spaced out to respect the rate limit, so calls may wait their turn.
+ */
+export function createMusicBrainzProvider(options: MusicBrainzOptions): Provider {
+  const userAgent = options.userAgent.trim();
+  if (userAgent === "") throw new Error("MusicBrainz userAgent must not be empty");
+  const doFetch = options.fetch ?? globalThis.fetch;
+  const base = options.baseUrl ?? DEFAULT_BASE_URL;
+  const baseUrl = base.endsWith("/") ? base : `${base}/`;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const minIntervalMs = options.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS;
+  const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+  let turn: Promise<void> = Promise.resolve();
+  let nextStart = 0;
+
+  /** Resolves when the caller may start its request; callers queue in order. */
+  function waitForTurn(): Promise<void> {
+    const mine = turn.then(async () => {
+      const delay = nextStart - now();
+      if (delay > 0) await sleep(delay);
+      nextStart = now() + minIntervalMs;
+    });
+    // A failed timer must not block everyone queued behind it.
+    turn = mine.catch(() => {});
+    return mine;
+  }
+
+  async function searchEntity(entity: "artist" | "recording", query: string, limit: number): Promise<unknown> {
+    const url = new URL(entity, baseUrl);
+    url.searchParams.set("query", query);
+    url.searchParams.set("limit", String(limit));
+    url.searchParams.set("fmt", "json");
+
+    await waitForTurn();
+    const response = await doFetch(url, {
+      headers: { "user-agent": userAgent, accept: "application/json" },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!response.ok) {
+      throw new MusicBrainzError(`MusicBrainz ${entity} search failed with HTTP ${response.status}`, response.status);
+    }
+    try {
+      return await response.json();
+    } catch {
+      throw new MusicBrainzError(`MusicBrainz ${entity} search returned a non-JSON response`, response.status);
+    }
+  }
+
+  return {
+    id: "musicbrainz",
+
+    async artistInfo(artist: string) {
+      const name = artist.trim();
+      if (name === "") return undefined;
+      const query = `artist:${phrase(name)} OR alias:${phrase(name)}`;
+      const match = bestArtist(await searchEntity("artist", query, ARTIST_MATCHES), name);
+      return match === undefined ? undefined : toArtistInfo(match);
+    },
+
+    async tracksByTag(tag: string, limit: number) {
+      checkLimit(limit);
+      const name = tag.trim();
+      if (name === "") return [];
+      return toTracks(await searchEntity("recording", `tag:${phrase(name)}`, limit), [name]);
+    },
+
+    async search(query: string, limit: number) {
+      checkLimit(limit);
+      const text = query.trim();
+      if (text === "") return [];
+      return toTracks(await searchEntity("recording", escapeQuery(text), limit));
+    },
+  };
+}
