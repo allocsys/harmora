@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { DeezerError, createDeezerProvider } from "./index.ts";
+
+/** Answers by path; records every request. */
+function make(routes: Record<string, unknown>) {
+  const calls: URL[] = [];
+  const waits: number[] = [];
+  const fake = async (input: string | URL | Request): Promise<Response> => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    calls.push(url);
+    const route = routes[url.pathname];
+    const body = typeof route === "function" ? route() : (route ?? { data: [] });
+    return new Response(JSON.stringify(body));
+  };
+  const provider = createDeezerProvider({ fetch: fake as typeof fetch, sleep: async (ms) => void waits.push(ms) });
+  return { provider, calls, waits };
+}
+
+const song = (id: number, title: string, artist: string) => ({ id, title, artist: { name: artist } });
+const artists = { data: [{ id: 1, name: "Ebi Tribute" }, { id: 2, name: "Ebi" }] };
+
+test("artist lookups prefer the exact name and reuse the id", async () => {
+  const { provider, calls } = make({
+    "/search/artist": artists,
+    "/artist/2/top": { data: [song(10, "A", "Ebi")] },
+    "/artist/2/related": { data: [{ id: 3, name: "Dariush" }] },
+  });
+  assert.deepEqual(await provider.artistTopTracks?.("ebi", 5), [
+    { title: "A", artist: "Ebi", tags: [], externalIds: { deezer: "10" } },
+  ]);
+  assert.deepEqual(await provider.similarArtists?.("Ebi", 5), [
+    { name: "Dariush", tags: [], externalIds: { deezer: "3" } },
+  ]);
+  assert.equal(calls.filter((u) => u.pathname === "/search/artist").length, 1);
+});
+
+test("similarTracks uses the artist radio without the seed song", async () => {
+  const { provider } = make({
+    "/search/artist": artists,
+    "/artist/2/radio": { data: [song(1, "Seed", "Ebi"), song(2, "Other", "Dariush")] },
+  });
+  const found = await provider.similarTracks?.({ title: "seed", artist: "Ebi" }, 5);
+  assert.deepEqual(found?.map((t) => t.title), ["Other"]);
+});
+
+test("unknown artists give nothing", async () => {
+  const { provider } = make({});
+  assert.deepEqual(await provider.artistTopTracks?.("nobody", 5), []);
+});
+
+test("country charts use only Deezer's own playlist", async () => {
+  const { provider } = make({
+    "/search/playlist": {
+      data: [
+        { id: 1, title: "Top France", user: { name: "someone" } },
+        { id: 2, title: "Top France", user: { name: "Deezer Charts" } },
+      ],
+    },
+    "/playlist/2/tracks": { data: [song(5, "Hit", "Star")] },
+  });
+  assert.equal((await provider.chartsByCountry?.("FR", 5))?.[0]?.title, "Hit");
+  assert.deepEqual(await provider.chartsByCountry?.("IR", 5), []);
+});
+
+test("tracksByTag reads the best playlist and tags its songs", async () => {
+  const { provider } = make({
+    "/search/playlist": { data: [{ id: 7 }] },
+    "/playlist/7/tracks": { data: [song(5, "Hit", "Star")] },
+  });
+  assert.deepEqual((await provider.tracksByTag?.("chill", 5))?.[0]?.tags, ["chill"]);
+});
+
+test("waits once on the quota error, then reports it", async () => {
+  const { provider, waits } = make({ "/search": { error: { code: 4, message: "Quota limit exceeded" } } });
+  await assert.rejects(async () => provider.search?.("x", 5), DeezerError);
+  assert.deepEqual(waits, [5000]);
+});

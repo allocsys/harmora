@@ -1,21 +1,19 @@
 /**
  * Runs one real recommendation against the live data sources.
  *
- *   LASTFM_API_KEY=... pnpm smoke "Googoosh" "Ebi"
+ *   pnpm smoke "Googoosh" "Ebi"
  *
- * Without a key only MusicBrainz is used. COUNTRY defaults to IR.
+ * No API keys needed. COUNTRY defaults to IR.
  */
 import { ProviderRegistry, RecommendationEngine, withCache } from "../packages/core/src/index.ts";
-import { createLastFmProvider, createMusicBrainzProvider } from "../packages/providers/src/index.ts";
+import { createDeezerProvider, createMusicBrainzProvider } from "../packages/providers/src/index.ts";
 import { InMemoryUserStore } from "../packages/storage/src/index.ts";
 
 const artists = process.argv.slice(2);
 const favoriteArtists = artists.length > 0 ? artists : ["Googoosh"];
 
 const registry = new ProviderRegistry();
-const apiKey = process.env.LASTFM_API_KEY?.trim();
-if (apiKey) registry.register(withCache(createLastFmProvider({ apiKey })), { weight: 2 });
-else console.log("LASTFM_API_KEY is not set: using MusicBrainz only.");
+registry.register(withCache(createDeezerProvider()), { weight: 2 });
 const userAgent = process.env.MUSICBRAINZ_USER_AGENT ?? "Harmora/0.1 (https://github.com/allocsys/harmora)";
 registry.register(withCache(createMusicBrainzProvider({ userAgent })));
 

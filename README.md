@@ -7,7 +7,7 @@ The engine is platform-agnostic. Telegram, a website or a mobile app are thin ad
 ## Layout
 
 - `packages/core`: recommendation engine (profiles, scoring, feedback)
-- `packages/providers`: music data sources behind a common interface (Last.fm and MusicBrainz)
+- `packages/providers`: music data sources behind a common interface (Deezer and MusicBrainz)
 - `packages/storage`: storage interface with in-memory and database implementations
 - `adapters/telegram`: the Telegram bot
 
@@ -23,7 +23,7 @@ pnpm check   # typecheck + tests
 ## Try it on live data
 
 ```sh
-LASTFM_API_KEY=your-key pnpm smoke "Googoosh" "Ebi"
+pnpm smoke "Googoosh" "Ebi"
 ```
 
 Without a key it uses MusicBrainz only.
@@ -33,7 +33,7 @@ Without a key it uses MusicBrainz only.
 Get a token from @BotFather, then:
 
 ```sh
-TELEGRAM_BOT_TOKEN=... LASTFM_API_KEY=... pnpm --filter @harmora/telegram start
+TELEGRAM_BOT_TOKEN=... pnpm --filter @harmora/telegram start
 ```
 
 Without `WEBHOOK_URL` it polls, which suits local use. `DATABASE_URL` (Postgres) keeps data across restarts. All settings are listed in `adapters/telegram/src/main.ts`.

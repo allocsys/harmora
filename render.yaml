@@ -9,8 +9,6 @@ services:
     envVars:
       - key: TELEGRAM_BOT_TOKEN
         sync: false
-      - key: LASTFM_API_KEY
-        sync: false
       - key: DATABASE_URL
         fromDatabase:
           name: harmora-db

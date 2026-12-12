@@ -3,14 +3,13 @@
  *   TELEGRAM_BOT_TOKEN       required, from @BotFather
  *   WEBHOOK_URL              public https address; without it the bot polls
  *   DATABASE_URL             Postgres; without it data is lost on restart
- *   LASTFM_API_KEY           recommended; without it only MusicBrainz is used
  *   PORT, WEBHOOK_SECRET, MUSICBRAINZ_USER_AGENT, TELEGRAM_API_URL   optional
  */
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { ProviderRegistry, RecommendationEngine, withCache } from "@harmora/core";
 import type { UserStore } from "@harmora/core";
-import { createLastFmProvider, createMusicBrainzProvider } from "@harmora/providers";
+import { createDeezerProvider, createMusicBrainzProvider } from "@harmora/providers";
 import { InMemoryUserStore, PostgresUserStore } from "@harmora/storage";
 import pg from "pg";
 import { createTelegramApi } from "./api.ts";
@@ -42,9 +41,7 @@ if (databaseUrl) {
 }
 
 const registry = new ProviderRegistry();
-const lastFmKey = env("LASTFM_API_KEY");
-if (lastFmKey) registry.register(withCache(createLastFmProvider({ apiKey: lastFmKey })), { weight: 2 });
-else console.warn("LASTFM_API_KEY is not set: suggestions will be limited.");
+registry.register(withCache(createDeezerProvider()), { weight: 2 });
 const userAgent = env("MUSICBRAINZ_USER_AGENT") ?? "Harmora/0.1 (https://github.com/allocsys/harmora)";
 registry.register(withCache(createMusicBrainzProvider({ userAgent })));
 
