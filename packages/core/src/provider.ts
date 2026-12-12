@@ -281,12 +281,14 @@ function mergeTracks(a: Track, b: Track): Track {
   const tags = [...new Set([...a.tags, ...b.tags])];
   const country = a.country ?? b.country;
   const language = a.language ?? b.language;
+  const year = a.year ?? b.year;
   return {
     title: a.title,
     artist: a.artist,
     tags,
     ...(country !== undefined ? { country } : {}),
     ...(language !== undefined ? { language } : {}),
+    ...(year !== undefined ? { year } : {}),
     externalIds: { ...b.externalIds, ...a.externalIds },
   };
 }

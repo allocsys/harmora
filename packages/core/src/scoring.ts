@@ -17,8 +17,12 @@ export const WEIGHTS = {
   tag: 0.6,
   country: 0.3,
   language: 0.3,
+  era: 0.2,
   exploration: 0.1,
 } as const;
+
+/** Music heard between these ages tends to stay the most familiar. */
+const FORMATIVE_AGES = { from: 12, to: 25 } as const;
 
 export type SourceKind = keyof typeof WEIGHTS.source;
 
@@ -62,7 +66,13 @@ export interface ScoreInput {
   readonly inLocalChart: boolean;
 }
 
-export function scoreTrack(input: ScoreInput, taste: Taste, profile: UserProfile, random: number): number {
+export function scoreTrack(
+  input: ScoreInput,
+  taste: Taste,
+  profile: UserProfile,
+  random: number,
+  currentYear: number,
+): number {
   const { track } = input;
   let score = 0;
   for (const source of input.sources) score += WEIGHTS.source[source];
@@ -82,6 +92,10 @@ export function scoreTrack(input: ScoreInput, taste: Taste, profile: UserProfile
   const persianText = profile.languages.includes("fa") && PERSO_ARABIC.test(`${track.artist} ${track.title}`);
   if (persianText || (track.language !== undefined && profile.languages.includes(track.language))) {
     score += WEIGHTS.language;
+  }
+  if (profile.age !== undefined && track.year !== undefined) {
+    const ageAtRelease = profile.age - (currentYear - track.year);
+    if (ageAtRelease >= FORMATIVE_AGES.from && ageAtRelease <= FORMATIVE_AGES.to) score += WEIGHTS.era;
   }
   return score + WEIGHTS.exploration * random;
 }

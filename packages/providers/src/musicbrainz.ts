@@ -81,10 +81,13 @@ function toTrack(raw: Json, extraTags: readonly string[] = []): Track | undefine
   const artist = creditedArtist(raw["artist-credit"]);
   if (title === undefined || artist === undefined) return undefined;
   const id = str(raw.id);
+  // "1975", "1975-03" or "1975-03-21"
+  const year = Number(str(raw["first-release-date"])?.match(/^\d{4}/)?.[0]);
   return {
     title,
     artist,
     tags: [...new Set([...extraTags, ...tagNames(raw.tags)])],
+    ...(year > 0 ? { year } : {}),
     externalIds: id === undefined ? {} : { musicbrainz: id },
   };
 }

@@ -102,3 +102,24 @@ test("rejects bad input, unknown users and unknown songs; deleteUser forgets", a
   await engine.deleteUser(userId);
   await assert.rejects(() => engine.recommend(userId, { count: 1 }), UnknownUserError);
 });
+
+test("songs from the listener's formative years get a bonus", async () => {
+  const eras: Provider = {
+    id: "eras",
+    chartsByCountry: async () => [
+      { ...t("New", "Recent"), year: 2025 },
+      { ...t("Old", "Classic"), year: 2000 },
+    ],
+  };
+  const registry = new ProviderRegistry();
+  registry.register(eras);
+  const engine = new RecommendationEngine({
+    registry,
+    store: new InMemoryUserStore(),
+    random: () => 0,
+    now: () => Date.UTC(2026, 0, 1),
+  });
+  const { userId } = await engine.createProfile({ country: "ES", age: 42 }); // was 16 in 2000
+  const { songs } = await engine.recommend(userId, { count: 2 });
+  assert.deepEqual(songs.map((s) => s.track.title), ["Classic", "Recent"]);
+});

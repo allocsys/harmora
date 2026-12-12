@@ -149,6 +149,7 @@ export class RecommendationEngine {
         taste,
         profile,
         this.#random(),
+        new Date(this.#now()).getUTCFullYear(),
       );
       scored.push({ songId: id, track: item.track, score, reasons: [...item.reasons.values()] });
     }
@@ -218,7 +219,8 @@ export class RecommendationEngine {
         } else {
           item.providerWeight = Math.max(item.providerWeight, weight);
           const tags = [...new Set([...item.track.tags, ...track.tags])];
-          item.track = { ...item.track, tags, externalIds: { ...track.externalIds, ...item.track.externalIds } };
+          const year = item.track.year ?? track.year;
+          item.track = { ...item.track, ...(year !== undefined ? { year } : {}), tags, externalIds: { ...track.externalIds, ...item.track.externalIds } };
         }
         item.sources.add(kind);
         item.reasons.set(JSON.stringify(reason), reason);
