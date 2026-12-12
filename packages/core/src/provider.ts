@@ -1,5 +1,5 @@
-import { trackKey } from "./normalize.ts";
-import type { Artist, Track, TrackRef } from "./types.ts";
+import { normalizeText, trackKey } from "./normalize.ts";
+import type { Artist, ArtistInfo, Track, TrackRef } from "./types.ts";
 
 /**
  * A music data source plugin. Every capability is optional: a provider
@@ -10,6 +10,8 @@ export interface Provider {
   readonly id: string;
   similarTracks?(seed: TrackRef, limit: number): Promise<readonly Track[]>;
   similarArtists?(artist: string, limit: number): Promise<readonly Artist[]>;
+  /** Origin, aliases and tags for the best match of `artist`, or undefined if unknown. */
+  artistInfo?(artist: string): Promise<ArtistInfo | undefined>;
   tagsForTrack?(track: TrackRef): Promise<readonly string[]>;
   tracksByTag?(tag: string, limit: number): Promise<readonly Track[]>;
   /** `country` is an ISO 3166-1 alpha-2 code. */
@@ -41,6 +43,14 @@ export interface Candidate {
 export interface ProviderFailure {
   readonly providerId: string;
   readonly error: unknown;
+}
+
+export interface ArtistInfoResult {
+  /** Merged view across providers; undefined when no provider knew the artist. */
+  readonly info: ArtistInfo | undefined;
+  /** Ids of providers that returned info, in priority order. */
+  readonly sources: readonly string[];
+  readonly failures: readonly ProviderFailure[];
 }
 
 export interface TrackQueryResult {
@@ -169,6 +179,46 @@ export class ProviderRegistry {
 
     return { candidates, failures };
   }
+
+  /**
+   * Asks every provider that implements `artistInfo` and merges the answers.
+   * Providers are consulted in priority order (weight desc, then registration
+   * order): the first defined country/language wins, aliases and tags are
+   * unioned (aliases deduped after normalization), and external IDs from
+   * higher-priority providers win on conflict. Failures are reported, not thrown.
+   */
+  async queryArtistInfo(artist: string): Promise<ArtistInfoResult> {
+    const entries = [...this.#entries.values()]
+      .map((e, order) => ({ e, order }))
+      .filter(({ e }) => typeof e.provider.artistInfo === "function")
+      .sort((a, b) => b.e.weight - a.e.weight || a.order - b.order)
+      .map(({ e }) => e);
+
+    const settled = await Promise.all(
+      entries.map(async (entry) => {
+        try {
+          const info = await entry.provider.artistInfo?.(artist);
+          return { entry, info } as const;
+        } catch (error) {
+          return { entry, error } as const;
+        }
+      }),
+    );
+
+    const failures: ProviderFailure[] = [];
+    const sources: string[] = [];
+    let merged: ArtistInfo | undefined;
+    for (const result of settled) {
+      if ("error" in result) {
+        failures.push({ providerId: result.entry.provider.id, error: result.error });
+        continue;
+      }
+      if (result.info === undefined) continue;
+      sources.push(result.entry.provider.id);
+      merged = merged === undefined ? result.info : mergeArtistInfo(merged, result.info);
+    }
+    return { info: merged, sources, failures };
+  }
 }
 
 /** Unions tags and external ids; the first provider's scalar fields win unless missing. */
@@ -214,4 +264,26 @@ function index(
   for (const key of externalKeys(candidate.track)) {
     if (!byExternalId.has(key)) byExternalId.set(key, candidate);
   }
+}
+
+/** `a` has priority: its scalars win, and `b` only fills gaps and adds aliases/tags/ids. */
+function mergeArtistInfo(a: ArtistInfo, b: ArtistInfo): ArtistInfo {
+  const country = a.country ?? b.country;
+  const language = a.language ?? b.language;
+  const seen = new Set<string>([normalizeText(a.name)]);
+  const aliases: string[] = [];
+  for (const alias of [...a.aliases, ...b.aliases, b.name]) {
+    const key = normalizeText(alias);
+    if (key === "" || seen.has(key)) continue;
+    seen.add(key);
+    aliases.push(alias);
+  }
+  return {
+    name: a.name,
+    aliases,
+    tags: [...new Set([...a.tags, ...b.tags])],
+    ...(country !== undefined ? { country } : {}),
+    ...(language !== undefined ? { language } : {}),
+    externalIds: { ...b.externalIds, ...a.externalIds },
+  };
 }
