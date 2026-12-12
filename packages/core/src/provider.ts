@@ -10,6 +10,8 @@ export interface Provider {
   readonly id: string;
   similarTracks?(seed: TrackRef, limit: number): Promise<readonly Track[]>;
   similarArtists?(artist: string, limit: number): Promise<readonly Artist[]>;
+  /** The artist's most popular tracks. */
+  artistTopTracks?(artist: string, limit: number): Promise<readonly Track[]>;
   /** Origin, aliases and tags for the best match of `artist`, or undefined if unknown. */
   artistInfo?(artist: string): Promise<ArtistInfo | undefined>;
   tagsForTrack?(track: TrackRef): Promise<readonly string[]>;
@@ -20,7 +22,12 @@ export interface Provider {
 }
 
 /** Capabilities that return tracks and can therefore be merged and deduped. */
-export type TrackCapability = "similarTracks" | "tracksByTag" | "chartsByCountry" | "search";
+export type TrackCapability =
+  | "similarTracks"
+  | "artistTopTracks"
+  | "tracksByTag"
+  | "chartsByCountry"
+  | "search";
 
 export type ProviderCapability = Exclude<keyof Provider, "id">;
 
@@ -50,6 +57,11 @@ export interface ArtistInfoResult {
   readonly info: ArtistInfo | undefined;
   /** Ids of providers that returned info, in priority order. */
   readonly sources: readonly string[];
+  readonly failures: readonly ProviderFailure[];
+}
+
+export interface ListQueryResult<T> {
+  readonly items: readonly T[];
   readonly failures: readonly ProviderFailure[];
 }
 
@@ -178,6 +190,49 @@ export class ProviderRegistry {
       .map(({ c }) => c);
 
     return { candidates, failures };
+  }
+
+  /** Similar artists from all providers, deduped by name, best providers first. */
+  async querySimilarArtists(artist: string, limit: number): Promise<ListQueryResult<Artist>> {
+    return this.#queryList(
+      (p) => p.similarArtists?.(artist, limit),
+      (a) => normalizeText(a.name),
+    );
+  }
+
+  /** Tags for a track from all providers, deduped, best providers first. */
+  async queryTags(track: TrackRef): Promise<ListQueryResult<string>> {
+    return this.#queryList((p) => p.tagsForTrack?.(track), normalizeText);
+  }
+
+  async #queryList<T>(
+    call: (provider: Provider) => Promise<readonly T[]> | undefined,
+    key: (item: T) => string,
+  ): Promise<ListQueryResult<T>> {
+    const entries = [...this.#entries.values()].sort((a, b) => b.weight - a.weight);
+    const settled = await Promise.all(
+      entries.map(async ({ provider }) => {
+        try {
+          return { provider, items: (await call(provider)) ?? [] } as const;
+        } catch (error) {
+          return { provider, error } as const;
+        }
+      }),
+    );
+
+    const items = new Map<string, T>();
+    const failures: ProviderFailure[] = [];
+    for (const result of settled) {
+      if ("error" in result) {
+        failures.push({ providerId: result.provider.id, error: result.error });
+        continue;
+      }
+      for (const item of result.items) {
+        const id = key(item);
+        if (id !== "" && !items.has(id)) items.set(id, item);
+      }
+    }
+    return { items: [...items.values()], failures };
   }
 
   /**

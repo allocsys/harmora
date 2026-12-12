@@ -1,0 +1,87 @@
+import { normalizeText } from "./normalize.ts";
+import type { Track } from "./types.ts";
+import type { StoredRating, UserProfile } from "./user.ts";
+
+/** How strongly each listener signal and candidate source counts. */
+export const WEIGHTS = {
+  source: {
+    "similar-track": 1,
+    mood: 0.8,
+    "similar-artist": 0.8,
+    "favorite-artist": 0.7,
+    tag: 0.6,
+    "country-chart": 0.4,
+  },
+  extraProvider: 0.1,
+  artist: 1,
+  tag: 0.6,
+  country: 0.3,
+  language: 0.3,
+  exploration: 0.1,
+} as const;
+
+export type SourceKind = keyof typeof WEIGHTS.source;
+
+export interface Taste {
+  /** Keyed by normalized artist name. Positive means liked. */
+  readonly artists: ReadonlyMap<string, number>;
+  /** Keyed by normalized tag. */
+  readonly tags: ReadonlyMap<string, number>;
+}
+
+/**
+ * Derives taste from favorites and ratings. It is recomputed from the stored
+ * ratings every time, so changing a rating never counts twice.
+ * A rating maps to -1 (1 star) through 0 (3 stars) to +1 (5 stars).
+ */
+export function buildTaste(profile: UserProfile, ratings: readonly StoredRating[]): Taste {
+  const artists = new Map<string, number>();
+  const tags = new Map<string, number>();
+  const add = (map: Map<string, number>, name: string, amount: number) => {
+    const key = normalizeText(name);
+    if (key !== "") map.set(key, (map.get(key) ?? 0) + amount);
+  };
+
+  for (const artist of profile.favoriteArtists) add(artists, artist, 1);
+  for (const track of profile.favoriteTracks) add(artists, track.artist, 1);
+  for (const { track, value } of ratings) {
+    const signal = (value - 3) / 2;
+    add(artists, track.artist, signal);
+    for (const tag of track.tags) add(tags, tag, signal);
+  }
+  return { artists, tags };
+}
+
+const PERSO_ARABIC = /[؀-ۿ]/;
+
+export interface ScoreInput {
+  readonly track: Track;
+  readonly sources: ReadonlySet<SourceKind>;
+  /** Highest summed provider weight seen for this track. */
+  readonly providerWeight: number;
+  readonly inLocalChart: boolean;
+}
+
+export function scoreTrack(input: ScoreInput, taste: Taste, profile: UserProfile, random: number): number {
+  const { track } = input;
+  let score = 0;
+  for (const source of input.sources) score += WEIGHTS.source[source];
+  score += WEIGHTS.extraProvider * Math.min(Math.max(input.providerWeight - 1, 0), 2);
+
+  // tanh keeps one heavily rated artist or tag from drowning everything else.
+  score += WEIGHTS.artist * Math.tanh(taste.artists.get(normalizeText(track.artist)) ?? 0);
+  if (track.tags.length > 0) {
+    const total = track.tags.reduce((sum, tag) => sum + Math.tanh(taste.tags.get(normalizeText(tag)) ?? 0), 0);
+    score += WEIGHTS.tag * (total / track.tags.length);
+  }
+
+  if (input.inLocalChart || (profile.country !== undefined && track.country === profile.country)) {
+    score += WEIGHTS.country;
+  }
+  // Persian is often untagged, so the script of the text is a useful hint.
+  const persianText = profile.languages.includes("fa") && PERSO_ARABIC.test(`${track.artist} ${track.title}`);
+  if (persianText || (track.language !== undefined && profile.languages.includes(track.language))) {
+    score += WEIGHTS.language;
+  }
+  return score + WEIGHTS.exploration * random;
+}

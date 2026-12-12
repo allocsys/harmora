@@ -1,0 +1,65 @@
+import type { StoredRating, StoredSong, UserId, UserProfile, UserStore } from "@harmora/core";
+
+interface UserRecord {
+  readonly profile: UserProfile;
+  readonly songs: Map<string, StoredSong>;
+  readonly ratings: Map<string, StoredRating>;
+}
+
+/** Keeps everything in process memory: for tests and development. Lost on restart. */
+export class InMemoryUserStore implements UserStore {
+  readonly #users = new Map<UserId, UserRecord>();
+  readonly #accounts = new Map<string, UserId>();
+
+  async createUser(profile: UserProfile): Promise<void> {
+    if (this.#users.has(profile.userId)) throw new Error(`User already exists: ${profile.userId}`);
+    this.#users.set(profile.userId, { profile: structuredClone(profile), songs: new Map(), ratings: new Map() });
+  }
+
+  async getProfile(userId: UserId): Promise<UserProfile | undefined> {
+    const record = this.#users.get(userId);
+    return record && structuredClone(record.profile);
+  }
+
+  async saveSongs(userId: UserId, songs: readonly StoredSong[]): Promise<void> {
+    const record = this.#require(userId);
+    for (const song of songs) record.songs.set(song.songId, structuredClone(song));
+  }
+
+  async getSong(userId: UserId, songId: string): Promise<StoredSong | undefined> {
+    return structuredClone(this.#users.get(userId)?.songs.get(songId));
+  }
+
+  async saveRating(userId: UserId, rating: StoredRating): Promise<void> {
+    this.#require(userId).ratings.set(rating.songId, structuredClone(rating));
+  }
+
+  async listRatings(userId: UserId): Promise<readonly StoredRating[]> {
+    return structuredClone([...(this.#users.get(userId)?.ratings.values() ?? [])]);
+  }
+
+  async deleteUser(userId: UserId): Promise<void> {
+    this.#users.delete(userId);
+    for (const [account, owner] of this.#accounts) {
+      if (owner === userId) this.#accounts.delete(account);
+    }
+  }
+
+  async linkAccount(userId: UserId, platform: string, accountId: string): Promise<void> {
+    this.#require(userId);
+    const key = JSON.stringify([platform, accountId]);
+    const owner = this.#accounts.get(key);
+    if (owner !== undefined && owner !== userId) throw new Error(`Account already linked: ${platform}`);
+    this.#accounts.set(key, userId);
+  }
+
+  async findUserByAccount(platform: string, accountId: string): Promise<UserId | undefined> {
+    return this.#accounts.get(JSON.stringify([platform, accountId]));
+  }
+
+  #require(userId: UserId): UserRecord {
+    const record = this.#users.get(userId);
+    if (record === undefined) throw new Error(`Unknown user: ${userId}`);
+    return record;
+  }
+}

@@ -2,6 +2,7 @@ export type { Artist, ArtistInfo, RatingValue, Track, TrackRef, UserId } from ".
 export type {
   ArtistInfoResult,
   Candidate,
+  ListQueryResult,
   Provider,
   ProviderCapability,
   ProviderFailure,
@@ -11,3 +12,12 @@ export type {
 } from "./provider.ts";
 export { normalizeText, trackKey } from "./normalize.ts";
 export { ProviderRegistry } from "./provider.ts";
+export { RecommendationEngine, UnknownSongError, UnknownUserError, songId } from "./engine.ts";
+export type {
+  EngineOptions,
+  Recommendation,
+  RecommendationReason,
+  RecommendOptions,
+  RecommendResult,
+} from "./engine.ts";
+export type { ProfileInput, StoredRating, StoredSong, UserProfile, UserStore } from "./user.ts";

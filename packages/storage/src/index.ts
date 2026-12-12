@@ -1,1 +1,1 @@
-export const packageName = "@harmora/storage";
+export { InMemoryUserStore } from "./memory.ts";
