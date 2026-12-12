@@ -1,0 +1,176 @@
+import { normalizeText } from "@harmora/core";
+import type { Artist, Provider, Track, TrackRef } from "@harmora/core";
+
+const DEFAULT_BASE_URL = "https://api.deezer.com";
+const DEFAULT_TIMEOUT_MS = 10_000;
+const MAX_LIMIT = 100;
+const QUOTA_CODE = 4;
+/** Deezer allows 50 requests per 5 seconds. */
+const QUOTA_WAIT_MS = 5_000;
+const MAX_CACHED_IDS = 1000;
+
+export interface DeezerOptions {
+  /** Injectable for tests or proxies. Defaults to the global fetch. */
+  readonly fetch?: typeof fetch;
+  readonly baseUrl?: string;
+  readonly timeoutMs?: number;
+  /** Injectable so tests don't wait out the quota window. */
+  readonly sleep?: (ms: number) => Promise<void>;
+}
+
+/** Thrown for Deezer API errors, which usually arrive with HTTP 200. */
+export class DeezerError extends Error {
+  readonly code: number | undefined;
+
+  constructor(message: string, code?: number) {
+    super(message);
+    this.name = "DeezerError";
+    this.code = code;
+  }
+}
+
+type Json = Record<string, unknown>;
+
+function isRecord(value: unknown): value is Json {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function str(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+}
+
+function items(body: unknown): Json[] {
+  return isRecord(body) && Array.isArray(body.data) ? body.data.filter(isRecord) : [];
+}
+
+function ids(id: unknown): Readonly<Record<string, string>> {
+  return typeof id === "number" ? { deezer: String(id) } : {};
+}
+
+function toTracks(body: unknown, tags: readonly string[] = []): Track[] {
+  return items(body).flatMap((raw) => {
+    const title = str(raw.title);
+    const artist = isRecord(raw.artist) ? str(raw.artist.name) : undefined;
+    return title === undefined || artist === undefined ? [] : [{ title, artist, tags, externalIds: ids(raw.id) }];
+  });
+}
+
+function checkLimit(limit: number): number {
+  if (!Number.isInteger(limit) || limit < 1) {
+    throw new RangeError(`limit must be a positive integer, got ${limit}`);
+  }
+  return Math.min(limit, MAX_LIMIT);
+}
+
+/**
+ * Deezer's public catalogue: free, no key or account. Deezer has no per-track
+ * similarity or tags, so similar tracks come from the artist's radio, and tags
+ * and country charts come from playlists.
+ */
+export function createDeezerProvider(options: DeezerOptions = {}): Provider {
+  const doFetch = options.fetch ?? globalThis.fetch;
+  const baseUrl = options.baseUrl ?? DEFAULT_BASE_URL;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+  const regionNames = new Intl.DisplayNames(["en"], { type: "region" });
+  const artistIds = new Map<string, number>();
+
+  async function call(path: string, params: Record<string, string | number> = {}, retry = true): Promise<unknown> {
+    const url = new URL(`${baseUrl}${path}`);
+    for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value));
+    const response = await doFetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch {
+      throw new DeezerError(`Deezer ${path} returned a non-JSON response (HTTP ${response.status})`);
+    }
+    if (isRecord(body) && isRecord(body.error)) {
+      const code = typeof body.error.code === "number" ? body.error.code : undefined;
+      if (code === QUOTA_CODE && retry) {
+        await sleep(QUOTA_WAIT_MS);
+        return call(path, params, false);
+      }
+      throw new DeezerError(str(body.error.message) ?? `Deezer ${path} failed`, code);
+    }
+    if (!response.ok) throw new DeezerError(`Deezer ${path} failed with HTTP ${response.status}`);
+    return body;
+  }
+
+  /** The id of the artist with exactly this name, else Deezer's best match. */
+  async function artistId(name: string): Promise<number | undefined> {
+    const key = normalizeText(name);
+    if (key === "") return undefined;
+    const cached = artistIds.get(key);
+    if (cached !== undefined) return cached;
+    const found = items(await call("/search/artist", { q: name, limit: 10 }));
+    const match = found.find((a) => normalizeText(str(a.name) ?? "") === key) ?? found[0];
+    const id = typeof match?.id === "number" ? match.id : undefined;
+    if (id !== undefined) {
+      if (artistIds.size >= MAX_CACHED_IDS) artistIds.clear();
+      artistIds.set(key, id);
+    }
+    return id;
+  }
+
+  async function playlistTracks(playlist: Json | undefined, limit: number, tags: readonly string[] = []) {
+    if (typeof playlist?.id !== "number") return [];
+    return toTracks(await call(`/playlist/${playlist.id}/tracks`, { limit }), tags);
+  }
+
+  return {
+    id: "deezer",
+
+    async similarTracks(seed: TrackRef, limit: number) {
+      const max = checkLimit(limit);
+      const id = await artistId(seed.artist);
+      if (id === undefined) return [];
+      const title = normalizeText(seed.title);
+      const radio = toTracks(await call(`/artist/${id}/radio`, { limit: max }));
+      return radio.filter((t) => normalizeText(t.title) !== title).slice(0, max);
+    },
+
+    async similarArtists(artist: string, limit: number): Promise<readonly Artist[]> {
+      const max = checkLimit(limit);
+      const id = await artistId(artist);
+      if (id === undefined) return [];
+      return items(await call(`/artist/${id}/related`, { limit: max })).flatMap((raw) => {
+        const name = str(raw.name);
+        return name === undefined ? [] : [{ name, tags: [], externalIds: ids(raw.id) }];
+      });
+    },
+
+    async artistTopTracks(artist: string, limit: number) {
+      const max = checkLimit(limit);
+      const id = await artistId(artist);
+      return id === undefined ? [] : toTracks(await call(`/artist/${id}/top`, { limit: max }));
+    },
+
+    async tracksByTag(tag: string, limit: number) {
+      const max = checkLimit(limit);
+      const [playlist] = items(await call("/search/playlist", { q: tag, limit: 1 }));
+      return playlistTracks(playlist, max, [tag]);
+    },
+
+    /** Only Deezer's own "Top <Country>" playlists count; not every country has one. */
+    async chartsByCountry(country: string, limit: number) {
+      const max = checkLimit(limit);
+      if (!/^[A-Za-z]{2}$/.test(country)) {
+        throw new RangeError(`Expected an ISO 3166-1 alpha-2 country code, got "${country}"`);
+      }
+      const title = `top ${regionNames.of(country.toUpperCase())}`;
+      const found = items(await call("/search/playlist", { q: title, limit: 10 }));
+      const official = found.find(
+        (p) =>
+          normalizeText(str(p.title) ?? "") === normalizeText(title) &&
+          isRecord(p.user) &&
+          str(p.user.name)?.startsWith("Deezer"),
+      );
+      return playlistTracks(official, max);
+    },
+
+    async search(query: string, limit: number) {
+      return toTracks(await call("/search", { q: query, limit: checkLimit(limit) }));
+    },
+  };
+}
