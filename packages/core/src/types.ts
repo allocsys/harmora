@@ -27,6 +27,8 @@ export interface Track extends TrackRef {
   readonly language?: string;
   /** Year of first release, when known. */
   readonly year?: number;
+  /** Cover image of the release, when known. */
+  readonly artworkUrl?: string;
   /** Identifiers in external systems, keyed by system, e.g. { musicbrainz: "..." }. */
   readonly externalIds: Readonly<Record<string, string>>;
 }

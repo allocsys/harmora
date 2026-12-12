@@ -51,7 +51,9 @@ function toTracks(body: unknown, tags: readonly string[] = []): Track[] {
   return items(body).flatMap((raw) => {
     const title = str(raw.title);
     const artist = isRecord(raw.artist) ? str(raw.artist.name) : undefined;
-    return title === undefined || artist === undefined ? [] : [{ title, artist, tags, externalIds: ids(raw.id) }];
+    if (title === undefined || artist === undefined) return [];
+    const artworkUrl = isRecord(raw.album) ? str(raw.album.cover_big) : undefined;
+    return [{ title, artist, tags, ...(artworkUrl ? { artworkUrl } : {}), externalIds: ids(raw.id) }];
   });
 }
 
@@ -143,7 +145,10 @@ export function createDeezerProvider(options: DeezerOptions = {}): Provider {
     async artistTopTracks(artist: string, limit: number) {
       const max = checkLimit(limit);
       const id = await artistId(artist);
-      return id === undefined ? [] : toTracks(await call(`/artist/${id}/top`, { limit: max }));
+      if (id === undefined) return [];
+      // The list also has songs led by other artists that this one only features on.
+      const top = items(await call(`/artist/${id}/top`, { limit: max }));
+      return toTracks({ data: top.filter((t) => !isRecord(t.artist) || t.artist.id === undefined || t.artist.id === id) });
     },
 
     async tracksByTag(tag: string, limit: number) {
