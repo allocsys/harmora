@@ -86,4 +86,12 @@ test(`${kind}: saves, replaces and reads back songs and ratings`, async () => {
   await assert.rejects(() => store.saveSongs("nobody", [{ songId: "s", track }]), /Unknown user/);
   await assert.rejects(() => store.saveRating("nobody", { songId: "s", track, value: 1, ratedAt: 1 }), /Unknown user/);
 });
+
+test(`${kind}: updates an existing profile only`, async () => {
+  const store = await create();
+  await store.createUser(profile("u1"));
+  await store.updateProfile({ ...profile("u1"), favoriteArtists: ["New"] });
+  assert.deepEqual((await store.getProfile("u1"))?.favoriteArtists, ["New"]);
+  await assert.rejects(() => store.updateProfile(profile("nobody")), /Unknown user/);
+});
 }

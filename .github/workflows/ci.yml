@@ -32,3 +32,25 @@ jobs:
       - run: pnpm typecheck
 
       - run: pnpm test
+
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - run: docker build -t harmora .
+
+      # The container must start and answer its health check, with Postgres.
+      - run: |
+          docker network create harmora
+          docker run -d --name db --network harmora -e POSTGRES_PASSWORD=ci postgres:17-alpine
+          timeout 60 sh -c 'until docker exec db pg_isready -h 127.0.0.1 -U postgres; do sleep 1; done'
+          docker run -d --name bot --network harmora -p 3000:3000 \
+            -e TELEGRAM_BOT_TOKEN=ci-token \
+            -e WEBHOOK_URL=https://example.invalid \
+            -e TELEGRAM_API_URL=http://127.0.0.1:9 \
+            -e DATABASE_URL=postgres://postgres:ci@db:5432/postgres \
+            harmora
+          timeout 30 sh -c 'until curl -fsS http://localhost:3000/healthz; do sleep 1; done' || { docker logs bot; exit 1; }

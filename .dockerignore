@@ -1,0 +1,7 @@
+**/node_modules
+**/*.test.ts
+**/.env*
+.git
+.github
+coverage
+dist

@@ -21,6 +21,11 @@ export class InMemoryUserStore implements UserStore {
     return record && structuredClone(record.profile);
   }
 
+  async updateProfile(profile: UserProfile): Promise<void> {
+    const record = this.#require(profile.userId);
+    this.#users.set(profile.userId, { ...record, profile: structuredClone(profile) });
+  }
+
   async saveSongs(userId: UserId, songs: readonly StoredSong[]): Promise<void> {
     const record = this.#require(userId);
     for (const song of songs) record.songs.set(song.songId, structuredClone(song));

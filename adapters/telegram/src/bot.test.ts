@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { ProviderRegistry, RecommendationEngine } from "@harmora/core";
+import type { Provider } from "@harmora/core";
+import { InMemoryUserStore } from "@harmora/storage";
+import type { Update } from "./api.ts";
+import { createBot } from "./bot.ts";
+import { createHttpServer } from "./server.ts";
+
+const provider: Provider = {
+  id: "fake",
+  artistTopTracks: async (artist) => [{ title: `${artist} hit`, artist, tags: ["pop"], externalIds: {} }],
+  similarArtists: async () => [{ name: "Cousin", tags: [], externalIds: {} }],
+};
+
+function setup() {
+  const sent: { method: string; params: Record<string, any> }[] = [];
+  const registry = new ProviderRegistry();
+  registry.register(provider);
+  const store = new InMemoryUserStore();
+  const dispatch = createBot({
+    api: async (method, params = {}) => void sent.push({ method, params }),
+    engine: new RecommendationEngine({ registry, store, random: () => 0 }),
+    store,
+    log: () => {},
+  });
+  let id = 0;
+  const say = (text: string, lang = "en", type = "private") =>
+    dispatch({
+      update_id: ++id,
+      message: { message_id: id, from: { id: 7, language_code: lang }, chat: { id: 7, type }, text },
+    });
+  const press = (data: string) =>
+    dispatch({ update_id: ++id, callback_query: { id: "cb", from: { id: 7 }, data } });
+  const profile = async () => store.getProfile((await store.findUserByAccount("telegram", "7")) ?? "");
+  const texts = () => sent.map((s) => String(s.params.text));
+  return { sent, store, say, press, profile, texts };
+}
+
+test("onboards, saves favorites, suggests songs and records a rating", async () => {
+  const { sent, say, press, profile, texts, store } = setup();
+  await say("/start");
+  await say("Googoosh, Ebi");
+  await say("ebi، Dariush");
+  assert.deepEqual((await profile())?.favoriteArtists, ["Googoosh", "ebi", "Dariush"]);
+
+  sent.length = 0;
+  await say("/suggest@HarmoraBot");
+  const songs = sent.filter((s) => s.params.reply_markup);
+  assert.ok(songs.length > 0, texts().join("\n"));
+  const [rating, link] = songs[0]!.params.reply_markup.inline_keyboard;
+  assert.equal(rating.length, 5);
+  assert.ok(Buffer.byteLength(rating[4].callback_data) <= 64);
+  assert.match(link[0].url, /^https:\/\/www\.youtube\.com\/results\?search_query=/);
+
+  await press(rating[4].callback_data);
+  const userId = (await profile())!.userId;
+  assert.equal((await store.listRatings(userId))[0]?.value, 5);
+  await press("r:unknown:3");
+  assert.match(texts().at(-1)!, /no longer know/);
+});
+
+test("avoid, country and delete change the stored profile", async () => {
+  const { say, profile } = setup();
+  await say("/avoid Cousin");
+  await say("/country es");
+  assert.deepEqual((await profile())?.avoidArtists, ["Cousin"]);
+  assert.equal((await profile())?.country, "ES");
+  await say("/delete");
+  assert.equal(await profile(), undefined);
+});
+
+test("Persian speakers get Persian text and Iran defaults; groups are ignored", async () => {
+  const { say, profile, texts, sent } = setup();
+  await say("hello all", "en", "group");
+  assert.equal(sent.length, 0);
+  await say("/start", "fa");
+  assert.match(texts()[0]!, /سلام/);
+  assert.equal((await profile())?.country, "IR");
+});
+
+test("asks for artists before suggesting to a stranger", async () => {
+  const { say, texts } = setup();
+  await say("/suggest");
+  assert.match(texts()[0]!, /artists you love/);
+});
+
+test("webhook server checks the secret and serves a health check", async (t) => {
+  const got: Update[] = [];
+  const server = createHttpServer({ secret: "s3cret", onUpdate: (u) => got.push(u) });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const base = `http://127.0.0.1:${address.port}`;
+  const post = (body: string, secret = "s3cret") =>
+    fetch(`${base}/telegram`, { method: "POST", body, headers: { "x-telegram-bot-api-secret-token": secret } });
+
+  assert.equal((await fetch(`${base}/healthz`)).status, 200);
+  assert.equal((await post('{"update_id":1}', "wrong!")).status, 401);
+  assert.equal((await post("not json")).status, 400);
+  assert.equal((await post("null")).status, 400);
+  assert.equal((await post('{"update_id":2}')).status, 200);
+  assert.deepEqual(got, [{ update_id: 2 }]);
+  assert.equal((await fetch(`${base}/other`)).status, 404);
+});

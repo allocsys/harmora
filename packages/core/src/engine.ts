@@ -90,6 +90,24 @@ function cleanList(values: readonly string[] | undefined): string[] {
   return (values ?? []).map((v) => v.trim()).filter((v) => v !== "");
 }
 
+/** Trims and validates user input into the stored shape. */
+function buildProfile(userId: UserId, input: ProfileInput): UserProfile {
+  const country = input.country?.trim().toUpperCase();
+  if (country !== undefined && !/^[A-Z]{2}$/.test(country)) {
+    throw new RangeError(`Expected an ISO 3166-1 alpha-2 country code, got "${input.country}"`);
+  }
+  return {
+    userId,
+    ...(input.age !== undefined ? { age: input.age } : {}),
+    ...(input.sex !== undefined ? { sex: input.sex } : {}),
+    ...(country !== undefined ? { country } : {}),
+    languages: cleanList(input.languages).map((l) => l.toLowerCase()),
+    favoriteArtists: cleanList(input.favoriteArtists),
+    favoriteTracks: (input.favoriteTracks ?? []).filter((t) => t.title.trim() !== "" && t.artist.trim() !== ""),
+    avoidArtists: cleanList(input.avoidArtists),
+  };
+}
+
 export class RecommendationEngine {
   readonly #registry: ProviderRegistry;
   readonly #store: UserStore;
@@ -104,21 +122,16 @@ export class RecommendationEngine {
   }
 
   async createProfile(input: ProfileInput): Promise<UserProfile> {
-    const country = input.country?.trim().toUpperCase();
-    if (country !== undefined && !/^[A-Z]{2}$/.test(country)) {
-      throw new RangeError(`Expected an ISO 3166-1 alpha-2 country code, got "${input.country}"`);
-    }
-    const profile: UserProfile = {
-      userId: randomUUID(),
-      ...(input.age !== undefined ? { age: input.age } : {}),
-      ...(input.sex !== undefined ? { sex: input.sex } : {}),
-      ...(country !== undefined ? { country } : {}),
-      languages: cleanList(input.languages).map((l) => l.toLowerCase()),
-      favoriteArtists: cleanList(input.favoriteArtists),
-      favoriteTracks: (input.favoriteTracks ?? []).filter((t) => t.title.trim() !== "" && t.artist.trim() !== ""),
-      avoidArtists: cleanList(input.avoidArtists),
-    };
+    const profile = buildProfile(randomUUID(), input);
     await this.#store.createUser(profile);
+    return profile;
+  }
+
+  /** Replaces the fields given in `changes` and keeps the rest. */
+  async updateProfile(userId: UserId, changes: ProfileInput): Promise<UserProfile> {
+    const current = await this.#profile(userId);
+    const profile = buildProfile(userId, { ...current, ...changes });
+    await this.#store.updateProfile(profile);
     return profile;
   }
 
