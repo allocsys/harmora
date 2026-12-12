@@ -1,3 +1,5 @@
+import { plainArtistKey } from "./aliases.ts";
+import type { ArtistKey } from "./aliases.ts";
 import { normalizeText } from "./normalize.ts";
 import type { Track } from "./types.ts";
 import type { StoredRating, UserProfile } from "./user.ts";
@@ -27,8 +29,10 @@ const FORMATIVE_AGES = { from: 12, to: 25 } as const;
 export type SourceKind = keyof typeof WEIGHTS.source;
 
 export interface Taste {
-  /** Keyed by normalized artist name. Positive means liked. */
+  /** Keyed by `artistKey(name)`, so every spelling of an artist counts together. Positive means liked. */
   readonly artists: ReadonlyMap<string, number>;
+  /** Maps an artist name to its key in `artists`. */
+  readonly artistKey: ArtistKey;
   /** Keyed by normalized tag. */
   readonly tags: ReadonlyMap<string, number>;
 }
@@ -38,22 +42,26 @@ export interface Taste {
  * ratings every time, so changing a rating never counts twice.
  * A rating maps to -1 (1 star) through 0 (3 stars) to +1 (5 stars).
  */
-export function buildTaste(profile: UserProfile, ratings: readonly StoredRating[]): Taste {
+export function buildTaste(
+  profile: UserProfile,
+  ratings: readonly StoredRating[],
+  artistKey: ArtistKey = plainArtistKey,
+): Taste {
   const artists = new Map<string, number>();
   const tags = new Map<string, number>();
-  const add = (map: Map<string, number>, name: string, amount: number) => {
-    const key = normalizeText(name);
+  const add = (map: Map<string, number>, name: string, amount: number, keyOf: ArtistKey = normalizeText) => {
+    const key = keyOf(name);
     if (key !== "") map.set(key, (map.get(key) ?? 0) + amount);
   };
 
-  for (const artist of profile.favoriteArtists) add(artists, artist, 1);
-  for (const track of profile.favoriteTracks) add(artists, track.artist, 1);
+  for (const artist of profile.favoriteArtists) add(artists, artist, 1, artistKey);
+  for (const track of profile.favoriteTracks) add(artists, track.artist, 1, artistKey);
   for (const { track, value } of ratings) {
     const signal = (value - 3) / 2;
-    add(artists, track.artist, signal);
+    add(artists, track.artist, signal, artistKey);
     for (const tag of track.tags) add(tags, tag, signal);
   }
-  return { artists, tags };
+  return { artists, artistKey, tags };
 }
 
 const PERSO_ARABIC = /[؀-ۿ]/;
@@ -79,7 +87,7 @@ export function scoreTrack(
   score += WEIGHTS.extraProvider * Math.min(Math.max(input.providerWeight - 1, 0), 2);
 
   // tanh keeps one heavily rated artist or tag from drowning everything else.
-  score += WEIGHTS.artist * Math.tanh(taste.artists.get(normalizeText(track.artist)) ?? 0);
+  score += WEIGHTS.artist * Math.tanh(taste.artists.get(taste.artistKey(track.artist)) ?? 0);
   if (track.tags.length > 0) {
     const total = track.tags.reduce((sum, tag) => sum + Math.tanh(taste.tags.get(normalizeText(tag)) ?? 0), 0);
     score += WEIGHTS.tag * (total / track.tags.length);

@@ -123,3 +123,37 @@ test("songs from the listener's formative years get a bonus", async () => {
   const { songs } = await engine.recommend(userId, { count: 2 });
   assert.deepEqual(songs.map((s) => s.track.title), ["Classic", "Recent"]);
 });
+
+test("one artist's Latin and Persian spellings count as the same artist", async () => {
+  const provider: Provider = {
+    id: "mixed",
+    artistInfo: async (name) =>
+      name.toLowerCase() === "googoosh" ? { name: "Googoosh", aliases: ["گوگوش"], tags: [], externalIds: {} } : undefined,
+    artistTopTracks: async (artist) =>
+      artist === "Googoosh" ? [] : [1, 2, 3].map((n) => t(artist, `${artist} ${n}`)),
+    similarArtists: async () => [],
+    tracksByTag: async () => [t("گوگوش", "پیچک"), t("گوگوش", "ققنوس"), t("گوگوش", "بیا"), t("Other", "Plain")],
+  };
+
+  // Liking the Latin spelling lifts songs credited under the Persian one.
+  const liked = setup(provider);
+  const { userId } = await liked.engine.createProfile({ favoriteArtists: ["Googoosh"] });
+  const { songs } = await liked.engine.recommend(userId, { count: 10, mood: "pop" });
+  const scoreOf = (title: string) => songs.find((s) => s.track.title === title)?.score ?? NaN;
+  assert.ok(scoreOf("پیچک") > scoreOf("Plain"), "Persian spelling gets the artist bonus");
+  assert.equal(songs.filter((s) => s.track.artist === "گوگوش").length, 2, "at most two per artist");
+
+  // Avoiding one spelling hides the other.
+  const avoided = setup(provider);
+  const other = await avoided.engine.createProfile({ avoidArtists: ["Googoosh"] });
+  const result = await avoided.engine.recommend(other.userId, { count: 10, mood: "pop" });
+  assert.deepEqual(result.songs.map((s) => s.track.title), ["Plain"]);
+
+  // With lookups off, the spellings stay separate.
+  const registry = new ProviderRegistry();
+  registry.register(provider);
+  const plain = new RecommendationEngine({ registry, store: new InMemoryUserStore(), random: () => 0, maxAliasLookups: 0 });
+  const p = await plain.createProfile({ avoidArtists: ["Googoosh"] });
+  const unmerged = await plain.recommend(p.userId, { count: 10, mood: "pop" });
+  assert.ok(unmerged.songs.some((s) => s.track.artist === "گوگوش"));
+});

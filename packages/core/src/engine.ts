@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { resolveArtistKeys } from "./aliases.ts";
 import { normalizeText, trackKey } from "./normalize.ts";
 import type { ProviderFailure, ProviderRegistry, TrackQueryResult } from "./provider.ts";
 import { buildTaste, scoreTrack } from "./scoring.ts";
@@ -13,6 +14,8 @@ const MAX_SIMILAR_ARTISTS = 6;
 const MAX_TAGS = 3;
 const MAX_PER_ARTIST = 2;
 const MAX_COUNT = 50;
+const DEFAULT_MAX_ALIAS_LOOKUPS = 12;
+const DEFAULT_ALIAS_TIMEOUT_MS = 3000;
 
 const MOOD_TAGS: Readonly<Record<string, readonly string[]>> = {
   happy: ["happy", "upbeat"],
@@ -58,6 +61,10 @@ export interface EngineOptions {
   /** Injectable for deterministic tests. */
   readonly random?: () => number;
   readonly now?: () => number;
+  /** Artists looked up per recommendation to merge their spellings (0 turns it off). Default 12. */
+  readonly maxAliasLookups?: number;
+  /** How long a recommendation waits for those lookups. Default 3000. */
+  readonly aliasTimeoutMs?: number;
 }
 
 export class UnknownUserError extends Error {
@@ -113,12 +120,16 @@ export class RecommendationEngine {
   readonly #store: UserStore;
   readonly #random: () => number;
   readonly #now: () => number;
+  readonly #maxAliasLookups: number;
+  readonly #aliasTimeoutMs: number;
 
   constructor(options: EngineOptions) {
     this.#registry = options.registry;
     this.#store = options.store;
     this.#random = options.random ?? Math.random;
     this.#now = options.now ?? Date.now;
+    this.#maxAliasLookups = options.maxAliasLookups ?? DEFAULT_MAX_ALIAS_LOOKUPS;
+    this.#aliasTimeoutMs = options.aliasTimeoutMs ?? DEFAULT_ALIAS_TIMEOUT_MS;
   }
 
   async createProfile(input: ProfileInput): Promise<UserProfile> {
@@ -142,16 +153,22 @@ export class RecommendationEngine {
     }
     const profile = await this.#profile(userId);
     const ratings = await this.#store.listRatings(userId);
-    const taste = buildTaste(profile, ratings);
-    const { pool, failures } = await this.#collect(profile, ratings, taste, options.mood);
+    const { keyOf, failures: aliasFailures } = await resolveArtistKeys(
+      this.#registry,
+      this.#tasteArtists(profile, ratings),
+      { maxLookups: this.#maxAliasLookups, timeoutMs: this.#aliasTimeoutMs },
+    );
+    const taste = buildTaste(profile, ratings, keyOf);
+    const { pool, failures: collectFailures } = await this.#collect(profile, ratings, taste, options.mood);
+    const failures = [...aliasFailures, ...collectFailures];
 
-    const avoided = new Set(profile.avoidArtists.map(normalizeText));
+    const avoided = new Set(profile.avoidArtists.map(keyOf));
     const known = new Set([...ratings.map((r) => r.songId), ...profile.favoriteTracks.map(songId)]);
 
     const scored: Recommendation[] = [];
     for (const item of pool.values()) {
       const id = songId(item.track);
-      if (known.has(id) || avoided.has(normalizeText(item.track.artist))) continue;
+      if (known.has(id) || avoided.has(keyOf(item.track.artist))) continue;
       const score = scoreTrack(
         {
           track: item.track,
@@ -171,7 +188,7 @@ export class RecommendationEngine {
     const perArtist = new Map<string, number>();
     const songs: Recommendation[] = [];
     for (const song of scored) {
-      const artist = normalizeText(song.track.artist);
+      const artist = keyOf(song.track.artist);
       const used = perArtist.get(artist) ?? 0;
       if (used >= MAX_PER_ARTIST) continue;
       perArtist.set(artist, used + 1);
@@ -202,6 +219,17 @@ export class RecommendationEngine {
 
   async deleteUser(userId: UserId): Promise<void> {
     await this.#store.deleteUser(userId);
+  }
+
+  /** Artists whose other spellings are worth looking up, most important first. */
+  #tasteArtists(profile: UserProfile, ratings: readonly StoredRating[]): string[] {
+    const strongest = [...ratings].sort((a, b) => Math.abs(b.value - 3) - Math.abs(a.value - 3) || b.ratedAt - a.ratedAt);
+    return [
+      ...profile.avoidArtists,
+      ...profile.favoriteArtists,
+      ...profile.favoriteTracks.map((t) => t.artist),
+      ...strongest.map((r) => r.track.artist),
+    ];
   }
 
   async #profile(userId: UserId): Promise<UserProfile> {
@@ -253,7 +281,7 @@ export class RecommendationEngine {
       ...profile.favoriteTracks.map((t) => t.artist),
       ...liked.map((r) => r.track.artist),
     ]) {
-      const key = normalizeText(name);
+      const key = taste.artistKey(name);
       if ((taste.artists.get(key) ?? 0) > 0 && !artistNames.has(key)) artistNames.set(key, name);
     }
     const seedArtists = [...artistNames]
@@ -281,14 +309,14 @@ export class RecommendationEngine {
         return result.items.map((a) => ({ seed, artist: a.name }));
       }),
     );
-    const chosen = new Set(seedArtists.map(normalizeText));
+    const chosen = new Set(seedArtists.map(taste.artistKey));
     // Round-robin so that every seed artist contributes.
     for (let rank = 0; rank < MAX_SIMILAR_ARTISTS; rank++) {
       for (const list of similar) {
         const next = list[rank];
         if (next === undefined || chosen.size >= seedArtists.length + MAX_SIMILAR_ARTISTS) continue;
-        if (chosen.has(normalizeText(next.artist))) continue;
-        chosen.add(normalizeText(next.artist));
+        if (chosen.has(taste.artistKey(next.artist))) continue;
+        chosen.add(taste.artistKey(next.artist));
         fetch("similar-artist", { kind: "similar-artist", ...next }, top(next.artist));
       }
     }
