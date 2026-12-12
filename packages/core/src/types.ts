@@ -1,0 +1,38 @@
+/**
+ * Platform-agnostic domain types. Nothing here knows about Telegram, HTTP,
+ * a database, or any particular music data source.
+ */
+
+/** Internal user identifier. Linked platform accounts live elsewhere. */
+export type UserId = string;
+
+/** A rating on the 1-5 scale. */
+export type RatingValue = 1 | 2 | 3 | 4 | 5;
+
+/** Identifies a track well enough to look it up in any provider. */
+export interface TrackRef {
+  readonly title: string;
+  readonly artist: string;
+}
+
+/**
+ * Normalized track shape. Providers must map their raw API data into this
+ * and never leak provider-specific payloads into the engine.
+ */
+export interface Track extends TrackRef {
+  readonly tags: readonly string[];
+  /** ISO 3166-1 alpha-2 country of the artist, when known. */
+  readonly country?: string;
+  /** ISO 639-1 language code, when known or inferred. */
+  readonly language?: string;
+  /** Identifiers in external systems, keyed by system, e.g. { musicbrainz: "..." }. */
+  readonly externalIds: Readonly<Record<string, string>>;
+}
+
+/** Normalized artist shape for similar-artist lookups. */
+export interface Artist {
+  readonly name: string;
+  readonly tags: readonly string[];
+  readonly country?: string;
+  readonly externalIds: Readonly<Record<string, string>>;
+}
