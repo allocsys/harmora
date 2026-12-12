@@ -21,3 +21,5 @@ export type {
   RecommendResult,
 } from "./engine.ts";
 export type { ProfileInput, StoredRating, StoredSong, UserProfile, UserStore } from "./user.ts";
+export { withCache } from "./cache.ts";
+export type { CacheOptions } from "./cache.ts";
