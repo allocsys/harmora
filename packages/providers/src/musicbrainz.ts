@@ -5,6 +5,11 @@ const DEFAULT_BASE_URL = "https://musicbrainz.org/ws/2/";
 const DEFAULT_TIMEOUT_MS = 10_000;
 /** MusicBrainz allows about one request per second per client; stay just under. */
 const DEFAULT_MIN_INTERVAL_MS = 1100;
+/** MusicBrainz answers 503 (and sometimes 429) when it is rate limiting or busy. */
+const RETRYABLE_STATUSES = new Set([429, 503]);
+const DEFAULT_MAX_RETRIES = 2;
+const DEFAULT_RETRY_DELAY_MS = 2000;
+const MAX_RETRY_DELAY_MS = 10_000;
 const MAX_LIMIT = 100;
 const ARTIST_MATCHES = 10;
 /** Placeholder "countries" MusicBrainz uses for worldwide, Europe and unknown. */
@@ -25,6 +30,10 @@ export interface MusicBrainzOptions {
    * permits it. The limit is per provider instance, so share one instance.
    */
   readonly minIntervalMs?: number;
+  /** Extra attempts after a 429 or 503 response (0 disables retrying). Default 2. */
+  readonly maxRetries?: number;
+  /** Wait before the first retry, doubled each time; a Retry-After header wins. Default 2000. */
+  readonly retryDelayMs?: number;
   /** Clock and timer, injectable for tests. */
   readonly now?: () => number;
   readonly sleep?: (ms: number) => Promise<void>;
@@ -176,8 +185,17 @@ export function createMusicBrainzProvider(options: MusicBrainzOptions): Provider
   const baseUrl = base.endsWith("/") ? base : `${base}/`;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const minIntervalMs = options.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS;
+  const maxRetries = Math.max(0, Math.floor(options.maxRetries ?? DEFAULT_MAX_RETRIES));
+  const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+  /** Retry-After (in seconds) if sent, otherwise exponential backoff; always capped. */
+  function retryDelay(response: Response, attempt: number): number {
+    const seconds = Number(response.headers.get("retry-after"));
+    const wanted = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : retryDelayMs * 2 ** attempt;
+    return Math.min(wanted, MAX_RETRY_DELAY_MS);
+  }
 
   let turn: Promise<void> = Promise.resolve();
   let nextStart = 0;
@@ -200,11 +218,18 @@ export function createMusicBrainzProvider(options: MusicBrainzOptions): Provider
     url.searchParams.set("limit", String(limit));
     url.searchParams.set("fmt", "json");
 
-    await waitForTurn();
-    const response = await doFetch(url, {
-      headers: { "user-agent": userAgent, accept: "application/json" },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    let response: Response;
+    for (let attempt = 0; ; attempt++) {
+      await waitForTurn();
+      response = await doFetch(url, {
+        headers: { "user-agent": userAgent, accept: "application/json" },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!RETRYABLE_STATUSES.has(response.status) || attempt >= maxRetries) break;
+      // Drain the body so the connection can be reused, then back off.
+      await response.body?.cancel().catch(() => {});
+      await sleep(retryDelay(response, attempt));
+    }
     if (!response.ok) {
       throw new MusicBrainzError(`MusicBrainz ${entity} search failed with HTTP ${response.status}`, response.status);
     }
