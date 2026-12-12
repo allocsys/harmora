@@ -1,0 +1,107 @@
+/**
+ * Entry point. Configured only through environment variables:
+ *   TELEGRAM_BOT_TOKEN       required, from @BotFather
+ *   WEBHOOK_URL              public https address; without it the bot polls
+ *   DATABASE_URL             Postgres; without it data is lost on restart
+ *   LASTFM_API_KEY           recommended; without it only MusicBrainz is used
+ *   PORT, WEBHOOK_SECRET, MUSICBRAINZ_USER_AGENT, TELEGRAM_API_URL   optional
+ */
+import { createHash } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import { ProviderRegistry, RecommendationEngine, withCache } from "@harmora/core";
+import type { UserStore } from "@harmora/core";
+import { createLastFmProvider, createMusicBrainzProvider } from "@harmora/providers";
+import { InMemoryUserStore, PostgresUserStore } from "@harmora/storage";
+import pg from "pg";
+import { createTelegramApi } from "./api.ts";
+import type { Update } from "./api.ts";
+import { createBot } from "./bot.ts";
+import { WEBHOOK_PATH, createHttpServer } from "./server.ts";
+
+const env = (name: string): string | undefined => process.env[name]?.trim() || undefined;
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+const token = env("TELEGRAM_BOT_TOKEN");
+if (!token) throw new Error("TELEGRAM_BOT_TOKEN is required");
+// Render sets RENDER_EXTERNAL_URL itself; other hosts set WEBHOOK_URL.
+const publicUrl = (env("WEBHOOK_URL") ?? env("RENDER_EXTERNAL_URL"))?.replace(/\/+$/, "");
+const port = Number(env("PORT") ?? 3000);
+
+let store: UserStore;
+const databaseUrl = env("DATABASE_URL");
+if (databaseUrl) {
+  const pool = new pg.Pool({ connectionString: databaseUrl, max: 5 });
+  // An idle connection dropped by the server must not crash the process.
+  pool.on("error", (error) => console.error(`database: ${error.message}`));
+  const postgres = new PostgresUserStore(pool);
+  await postgres.migrate();
+  store = postgres;
+} else {
+  console.warn("DATABASE_URL is not set: user data is kept in memory and lost on restart.");
+  store = new InMemoryUserStore();
+}
+
+const registry = new ProviderRegistry();
+const lastFmKey = env("LASTFM_API_KEY");
+if (lastFmKey) registry.register(withCache(createLastFmProvider({ apiKey: lastFmKey })), { weight: 2 });
+else console.warn("LASTFM_API_KEY is not set: suggestions will be limited.");
+const userAgent = env("MUSICBRAINZ_USER_AGENT") ?? "Harmora/0.1 (https://github.com/allocsys/harmora)";
+registry.register(withCache(createMusicBrainzProvider({ userAgent })));
+
+const api = createTelegramApi(token, env("TELEGRAM_API_URL"));
+const dispatch = createBot({ api, engine: new RecommendationEngine({ registry, store }), store });
+
+const secret = publicUrl
+  ? (env("WEBHOOK_SECRET") ?? createHash("sha256").update(`webhook:${token}`).digest("hex"))
+  : undefined;
+const server = createHttpServer({ secret, onUpdate: (update) => void dispatch(update) });
+server.listen(port, () => console.log(`listening on ${port} (${publicUrl ? "webhook" : "polling"} mode)`));
+
+const stop = new AbortController();
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.once(signal, () => {
+    stop.abort();
+    server.close();
+    // Give replies in flight a moment before exiting.
+    setTimeout(() => process.exit(0), 3000).unref();
+  });
+}
+
+/** Retries until Telegram accepts, so a brief outage doesn't kill the service. */
+async function retry(method: string, params: Record<string, unknown>): Promise<boolean> {
+  for (let wait = 1000; !stop.signal.aborted; wait = Math.min(wait * 2, 60_000)) {
+    try {
+      await api(method, params);
+      return true;
+    } catch (error) {
+      console.error(message(error));
+      await sleep(wait, undefined, { signal: stop.signal }).catch(() => {});
+    }
+  }
+  return false;
+}
+
+if (publicUrl) {
+  const set = await retry("setWebhook", {
+    url: `${publicUrl}${WEBHOOK_PATH}`,
+    secret_token: secret,
+    allowed_updates: ["message", "callback_query"],
+  });
+  if (set) console.log("webhook set");
+} else {
+  await retry("deleteWebhook", {});
+  let offset = 0;
+  while (!stop.signal.aborted) {
+    try {
+      const updates = (await api("getUpdates", { offset, timeout: 30 }, 40_000)) as Update[];
+      for (const update of updates) {
+        offset = update.update_id + 1;
+        void dispatch(update);
+      }
+    } catch (error) {
+      console.error(message(error));
+      await sleep(3000, undefined, { signal: stop.signal }).catch(() => {});
+    }
+  }
+  process.exit(0);
+}

@@ -39,6 +39,8 @@ export interface StoredRating extends StoredSong {
 export interface UserStore {
   createUser(profile: UserProfile): Promise<void>;
   getProfile(userId: UserId): Promise<UserProfile | undefined>;
+  /** Replaces the profile of an existing user. */
+  updateProfile(profile: UserProfile): Promise<void>;
   saveSongs(userId: UserId, songs: readonly StoredSong[]): Promise<void>;
   getSong(userId: UserId, songId: string): Promise<StoredSong | undefined>;
   /** Replaces any earlier rating of the same song. */

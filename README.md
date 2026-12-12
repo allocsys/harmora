@@ -9,7 +9,7 @@ The engine is platform-agnostic. Telegram, a website or a mobile app are thin ad
 - `packages/core`: recommendation engine (profiles, scoring, feedback)
 - `packages/providers`: music data sources behind a common interface (Last.fm and MusicBrainz)
 - `packages/storage`: storage interface with in-memory and database implementations
-- `adapters/`: platform plugins (Telegram, and others later)
+- `adapters/telegram`: the Telegram bot
 
 ## Development
 
@@ -27,6 +27,20 @@ LASTFM_API_KEY=your-key pnpm smoke "Googoosh" "Ebi"
 ```
 
 Without a key it uses MusicBrainz only.
+
+## Telegram bot
+
+Get a token from @BotFather, then:
+
+```sh
+TELEGRAM_BOT_TOKEN=... LASTFM_API_KEY=... pnpm --filter @harmora/telegram start
+```
+
+Without `WEBHOOK_URL` it polls, which suits local use. `DATABASE_URL` (Postgres) keeps data across restarts. All settings are listed in `adapters/telegram/src/main.ts`.
+
+### Deploy
+
+The `Dockerfile` runs on any container host. For Render, create a Blueprint from this repository (`render.yaml`) and enter the two secrets when asked. A free web service sleeps when idle, so the first reply after a pause takes about a minute.
 
 ## Workflow
 

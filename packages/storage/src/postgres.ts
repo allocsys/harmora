@@ -66,6 +66,14 @@ export class PostgresUserStore implements UserStore {
     return row?.profile as UserProfile | undefined;
   }
 
+  async updateProfile(profile: UserProfile): Promise<void> {
+    const rows = await this.#rows(`UPDATE harmora_users SET profile = $2 WHERE user_id = $1 RETURNING user_id`, [
+      profile.userId,
+      JSON.stringify(profile),
+    ]);
+    if (rows.length === 0) throw new Error(`Unknown user: ${profile.userId}`);
+  }
+
   async saveSongs(userId: UserId, songs: readonly StoredSong[]): Promise<void> {
     if (songs.length === 0) return;
     // One statement, so a batch is saved whole or not at all. Later entries win.
