@@ -25,6 +25,8 @@ export interface Track extends TrackRef {
   readonly country?: string;
   /** ISO 639-1 language code, when known or inferred. */
   readonly language?: string;
+  /** Year of first release, when known. */
+  readonly year?: number;
   /** Identifiers in external systems, keyed by system, e.g. { musicbrainz: "..." }. */
   readonly externalIds: Readonly<Record<string, string>>;
 }

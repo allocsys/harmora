@@ -102,6 +102,7 @@ test("tracksByTag and search map recordings with full artist credits", async () 
           { artist: { name: "B" } },
         ],
         tags: [{ name: "pop", count: 2 }],
+        "first-release-date": "1975-03-21",
       },
       { id: "r-2", title: "No artist" },
     ],
@@ -109,7 +110,7 @@ test("tracksByTag and search map recordings with full artist credits", async () 
   const { provider, calls } = make(body);
 
   assert.deepEqual(await need(provider.tracksByTag).call(provider, "persian", 5), [
-    { title: "Duet", artist: "A feat. B", tags: ["persian", "pop"], externalIds: { musicbrainz: "r-1" } },
+    { title: "Duet", artist: "A feat. B", tags: ["persian", "pop"], year: 1975, externalIds: { musicbrainz: "r-1" } },
   ]);
   const found = await need(provider.search).call(provider, 'duet: "live" AND (x)', 5);
   assert.deepEqual(found[0]?.tags, ["pop"]);
