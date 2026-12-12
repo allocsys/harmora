@@ -1,3 +1,4 @@
+import { trackKey } from "./normalize.ts";
 import type { Artist, Track, TrackRef } from "./types.ts";
 
 /**
@@ -48,22 +49,15 @@ export interface TrackQueryResult {
   readonly failures: readonly ProviderFailure[];
 }
 
+interface MergedCandidate {
+  track: Track;
+  sources: string[];
+  weight: number;
+}
+
 interface Entry {
   readonly provider: Provider;
   readonly weight: number;
-}
-
-/**
- * Normalized key used to dedupe tracks across providers. Case, whitespace and
- * Unicode composition are normalized; diacritics and scripts are preserved so
- * distinct non-Latin titles are never merged by accident.
- */
-export function trackKey(ref: TrackRef): string {
-  return `${normalize(ref.artist)}\u0000${normalize(ref.title)}`;
-}
-
-function normalize(value: string): string {
-  return value.normalize("NFKC").toLowerCase().trim().replace(/\s+/g, " ");
 }
 
 export class ProviderRegistry {
@@ -131,7 +125,9 @@ export class ProviderRegistry {
       }),
     );
 
-    const merged = new Map<string, { track: Track; sources: string[]; weight: number }>();
+    const merged: MergedCandidate[] = [];
+    const byName = new Map<string, MergedCandidate>();
+    const byExternalId = new Map<string, MergedCandidate>();
     const failures: ProviderFailure[] = [];
 
     for (const result of settled) {
@@ -140,27 +136,33 @@ export class ProviderRegistry {
         continue;
       }
       const { entry, tracks } = result;
-      const seenByThisProvider = new Set<string>();
+      const seenByThisProvider = new Set<MergedCandidate>();
       for (const track of tracks) {
-        const key = trackKey(track);
-        if (seenByThisProvider.has(key)) continue;
-        seenByThisProvider.add(key);
-        const existing = merged.get(key);
-        if (existing === undefined) {
-          merged.set(key, {
+        // A shared external ID (e.g. a MusicBrainz ID) wins over name matching,
+        // so the same recording under different spellings or scripts merges.
+        const name = trackKey(track);
+        const target = findByExternalId(byExternalId, track) ?? byName.get(name);
+        if (target === undefined) {
+          const created: MergedCandidate = {
             track,
             sources: [entry.provider.id],
             weight: entry.weight,
-          });
-        } else {
-          existing.track = mergeTracks(existing.track, track);
-          existing.sources.push(entry.provider.id);
-          existing.weight += entry.weight;
+          };
+          merged.push(created);
+          index(created, name, byName, byExternalId);
+          seenByThisProvider.add(created);
+          continue;
         }
+        if (seenByThisProvider.has(target)) continue;
+        seenByThisProvider.add(target);
+        target.track = mergeTracks(target.track, track);
+        target.sources.push(entry.provider.id);
+        target.weight += entry.weight;
+        index(target, name, byName, byExternalId);
       }
     }
 
-    const candidates = [...merged.values()]
+    const candidates = merged
       .map((c, index) => ({ c, index }))
       .sort((a, b) => b.c.weight - a.c.weight || a.index - b.index)
       .map(({ c }) => c);
@@ -182,4 +184,34 @@ function mergeTracks(a: Track, b: Track): Track {
     ...(language !== undefined ? { language } : {}),
     externalIds: { ...b.externalIds, ...a.externalIds },
   };
+}
+
+function externalKeys(track: Track): string[] {
+  return Object.entries(track.externalIds)
+    .filter(([, id]) => id.trim() !== "")
+    .map(([system, id]) => `${system}:${id}`);
+}
+
+function findByExternalId(
+  byExternalId: ReadonlyMap<string, MergedCandidate>,
+  track: Track,
+): MergedCandidate | undefined {
+  for (const key of externalKeys(track)) {
+    const found = byExternalId.get(key);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+/** Registers every name and external-ID alias of a candidate so later tracks can find it. */
+function index(
+  candidate: MergedCandidate,
+  name: string,
+  byName: Map<string, MergedCandidate>,
+  byExternalId: Map<string, MergedCandidate>,
+): void {
+  if (!byName.has(name)) byName.set(name, candidate);
+  for (const key of externalKeys(candidate.track)) {
+    if (!byExternalId.has(key)) byExternalId.set(key, candidate);
+  }
 }
