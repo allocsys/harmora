@@ -161,6 +161,15 @@ export function createLastFmProvider(options: LastFmOptions): Provider {
       return compact(toArray(pick(data, "similarartists", "artist")).map(toArtist));
     },
 
+    async artistTopTracks(artist: string, limit: number) {
+      const data = await call("artist.gettoptracks", {
+        artist,
+        limit: checkLimit(limit),
+        autocorrect: 1,
+      });
+      return compact(toArray(pick(data, "toptracks", "track")).map((t) => toTrack(t)));
+    },
+
     async tagsForTrack(track: TrackRef) {
       const data = await call("track.gettoptags", {
         artist: track.artist,

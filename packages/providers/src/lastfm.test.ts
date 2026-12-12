@@ -59,6 +59,16 @@ test("similarTracks maps tracks, MBIDs and sends the right request", async () =>
   assert.equal(url?.searchParams.get("limit"), "5");
 });
 
+test("artistTopTracks maps tracks and sends the right request", async () => {
+  const { provider, calls } = make({ toptracks: { track: [{ name: "Hit", artist: { name: "Band" } }] } });
+  assert.deepEqual(await need(provider.artistTopTracks).call(provider, "Band", 4), [
+    { title: "Hit", artist: "Band", tags: [], externalIds: {} },
+  ]);
+  assert.equal(calls[0]?.url.searchParams.get("method"), "artist.gettoptracks");
+  assert.equal(calls[0]?.url.searchParams.get("artist"), "Band");
+  assert.equal(calls[0]?.url.searchParams.get("limit"), "4");
+});
+
 test("handles Last.fm's single-object quirk and skips malformed entries", async () => {
   const single = make({ similartracks: { track: { name: "Only", artist: { name: "One" } } } });
   const one = await need(single.provider.similarTracks).call(single.provider, { title: "x", artist: "y" }, 3);
