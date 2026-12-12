@@ -1,5 +1,6 @@
-export type { Artist, RatingValue, Track, TrackRef, UserId } from "./types.ts";
+export type { Artist, ArtistInfo, RatingValue, Track, TrackRef, UserId } from "./types.ts";
 export type {
+  ArtistInfoResult,
   Candidate,
   Provider,
   ProviderCapability,

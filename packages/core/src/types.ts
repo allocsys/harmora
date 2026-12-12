@@ -36,3 +36,16 @@ export interface Artist {
   readonly country?: string;
   readonly externalIds: Readonly<Record<string, string>>;
 }
+
+/** What a provider knows about an artist beyond a name: origin, other spellings, tags. */
+export interface ArtistInfo {
+  readonly name: string;
+  /** Other names for the same artist, including other scripts (e.g. Persian). */
+  readonly aliases: readonly string[];
+  readonly tags: readonly string[];
+  /** ISO 3166-1 alpha-2 country of the artist, when known. */
+  readonly country?: string;
+  /** ISO 639-1 language code, when known or inferred. */
+  readonly language?: string;
+  readonly externalIds: Readonly<Record<string, string>>;
+}
