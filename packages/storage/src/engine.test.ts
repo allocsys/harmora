@@ -211,6 +211,25 @@ test("an artist the listener rated 1 star is not suggested again", async () => {
   assert.ok(!second.songs.some((s) => s.track.artist === "Solo"));
 });
 
+test("allowing an artist again brings them back, even after a 1 star rating", async () => {
+  const { engine, store } = setup(catalog);
+  const { userId } = await engine.createProfile({ favoriteArtists: ["Fav"] });
+  const first = await engine.recommend(userId, { count: 20 });
+  const solo = first.songs.find((s) => s.track.artist === "Solo");
+  assert.ok(solo);
+  await engine.recordRating(userId, solo.songId, 1);
+  await engine.updateProfile(userId, { avoidArtists: ["Solo", "Other"] });
+  assert.ok(!(await engine.recommend(userId, { count: 20 })).songs.some((s) => s.track.artist === "Solo"));
+
+  const profile = await engine.unavoidArtist(userId, " solo ");
+  assert.deepEqual(profile.avoidArtists, ["Other"]);
+  assert.equal((await store.listRatings(userId))[0]?.onlySong, true);
+  assert.ok((await engine.recommend(userId, { count: 20 })).songs.some((s) => s.track.artist === "Solo"));
+
+  // An artist that isn't on the list changes nothing.
+  assert.deepEqual((await engine.unavoidArtist(userId, "Nobody")).avoidArtists, ["Other"]);
+});
+
 /** Six low-rated proxy songs by the given artists, with a favorite in Latin script. */
 async function disappointed(artists: string[]) {
   let time = 0;
