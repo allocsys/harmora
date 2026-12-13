@@ -71,32 +71,36 @@ function addNames(current: readonly string[], added: readonly string[]): string[
 /** The question on a card: the songs still unanswered and what they share. */
 interface Asking {
   lows: readonly ProxyLow[];
+  /** How many songs the question started with, for "2 of 3". */
+  readonly total: number;
   trait?: ProxyTrait | undefined;
 }
 
-/** Four answers share a row, so the buttons are icons and the text above explains them. */
-const PROBLEM_ICONS: Readonly<Record<SongProblem, string>> = { singer: "🎤", style: "🎸", language: "🌐", song: "🎵" };
-
 /** The text and buttons the question adds to a card. */
-function question({ lows, trait }: Asking, lang: Lang): { text: string; buttons: Button[][] } {
+function question({ lows, total, trait }: Asking, lang: Lang): { text: string; buttons: Button[][] } {
   const t = TEXT[lang];
   const short = (text: string) => (text.length > 40 ? `${text.slice(0, 39)}…` : text);
-  const name = ({ track }: ProxyLow) => `${short(track.title)} — ${short(track.artist)}`;
-  const skip = { text: t.skip, callback_data: "c:skip" };
+  const name = ({ track, value }: ProxyLow) => `${short(track.title)} — ${short(track.artist)} (${value}⭐)`;
   const other = { text: t.other, callback_data: "c:other" };
-  const list = lows.map((low, i) => `${i + 1}. ${name(low)} (${low.value}⭐)`).join("\n");
-  const legend = (Object.keys(PROBLEM_ICONS) as SongProblem[]).map((p) => `${PROBLEM_ICONS[p]} ${t[p]}`).join("\n");
+  if (trait) {
+    const list = lows.map((low, i) => `${i + 1}. ${name(low)}`).join("\n");
+    return {
+      text: `${t.lowSongs}\n${list}\n\n${askAbout(trait, lang)}`,
+      buttons: (["yes", "no"] as const)
+        .map((id) => [{ text: t[id], callback_data: `c:${id}` }])
+        .concat([[other, { text: t.skip, callback_data: "c:skip" }]]),
+    };
+  }
+  // One song at a time: an answer or a skip brings up the next.
+  const low = lows[0]!;
+  const answers = low.problems.map((p) => ({ text: t[p], callback_data: `w:${low.songId}:${p}` }));
   return {
-    text: `${t.lowSongs}\n${list}\n\n${trait ? askAbout(trait, lang) : `${t.whatWrong}\n${legend}`}`,
-    buttons: trait
-      ? (["yes", "no"] as const).map((id) => [{ text: t[id], callback_data: `c:${id}` }]).concat([[other, skip]])
-      : [
-          // One row per song, numbered like the list, so all of them can be answered in place.
-          ...lows.map((low, i) =>
-            low.problems.map((p) => ({ text: `${i + 1} ${PROBLEM_ICONS[p]}`, callback_data: `w:${low.songId}:${p}` })),
-          ),
-          [other, skip],
-        ],
+    text: `${t.lowSong} (${total - lows.length + 1}/${total})\n${name(low)}\n\n${t.whatWrong}`,
+    buttons: [
+      answers.slice(0, 2),
+      answers.slice(2),
+      [other, { text: t.skip, callback_data: `x:${low.songId}` }],
+    ].filter((row) => row.length > 0),
   };
 }
 
@@ -754,12 +758,19 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
 
     const reply = /^c:(yes|no|other|skip)$/.exec(data)?.[1];
     const problem = /^w:([\w-]+):(singer|style|language|song)$/.exec(data);
-    if (reply !== undefined || problem) {
+    const passed = /^x:([\w-]+)$/.exec(data)?.[1];
+    if (reply !== undefined || passed !== undefined || problem) {
       const profile = await findProfile(query.from);
       if (!profile) return void (await answer());
       const asking = deck?.asking;
       let done = false;
-      if (problem) {
+      if (passed !== undefined) {
+        await answer();
+        // Only the song on the button, so a second tap doesn't skip the next one too.
+        if (asking) asking.lows = asking.lows.filter((low) => low.songId !== passed);
+        done = asking?.lows.length === 0;
+        if (done) await engine.skipProxyQuestion(profile.userId);
+      } else if (problem) {
         const id = problem[1]!;
         await engine.answerProxySong(profile.userId, id, problem[2] as SongProblem);
         await answer(t.complaintSaved);
@@ -813,7 +824,7 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     // The engine says when enough new songs were rated low; the question goes on the card.
     const { due, lows, trait } = await engine.proxyFeedback(userId);
     // An unanswered question stays on the card until a newer one replaces it.
-    if (due) deck.asking = { lows, trait };
+    if (due) deck.asking = { lows, total: lows.length, trait };
     await showCard(chatId, messageId, deck);
     // Recorded only after the question was shown, so a failed edit asks again later.
     if (due) {
