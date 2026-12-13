@@ -24,6 +24,8 @@ export const WEIGHTS = {
   country: 0.3,
   language: 0.3,
   era: 0.2,
+  /** For a song released in a decade the listener picked. */
+  decade: 0.3,
   exploration: 0.1,
   /** Taken off a proxy that has a trait the listener said they want less of. */
   disliked: 1,
@@ -129,6 +131,7 @@ export function scoreTrack(
     const ageAtRelease = profile.age - (currentYear - track.year);
     if (ageAtRelease >= FORMATIVE_AGES.from && ageAtRelease <= FORMATIVE_AGES.to) score += WEIGHTS.era * boost("wrong-era");
   }
+  if (track.year !== undefined && profile.decades?.includes(Math.floor(track.year / 10) * 10)) score += WEIGHTS.decade;
   if (answers !== undefined) {
     const disliked = Math.max(0, ...traitsOf(track).map((t) => answers.dislikes.get(traitId(t)) ?? 0));
     score -= WEIGHTS.disliked * disliked;

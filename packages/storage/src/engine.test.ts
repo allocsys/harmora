@@ -323,6 +323,60 @@ test("happy proxy ratings never trigger the question", async () => {
   assert.deepEqual(state.lows, []);
 });
 
+test("adventure changes how a batch is split between favorites, proxies and wildcards", async () => {
+  const { engine } = setup(catalog);
+  const counts = async (adventure?: "familiar" | "adventurous") => {
+    const { userId } = await engine.createProfile({
+      favoriteArtists: ["Fav", "Other", "Third"],
+      country: "IR",
+      ...(adventure !== undefined ? { adventure } : {}),
+    });
+    const { songs } = await engine.recommend(userId, { count: 8, mood: "calm" });
+    return ["favorite", "proxy", "wildcard"].map((group) => songs.filter((s) => s.group === group).length);
+  };
+  assert.deepEqual(await counts("familiar"), [6, 2, 0]);
+  assert.deepEqual(await counts(), [4, 3, 1]);
+  assert.deepEqual(await counts("adventurous"), [2, 3, 3]);
+});
+
+test("strict language hides songs known to be in other languages", async () => {
+  const provider: Provider = {
+    id: "langs",
+    tracksByTag: async () => [
+      t("Plain Act", "Plain"),
+      t("گوگوش", "پیچک"),
+      { ...t("Turk", "Sarki"), language: "tr" },
+      { ...t("Brit", "Song"), language: "en" },
+    ],
+  };
+  const { engine } = setup(provider);
+  const titles = async (languages: string[], strictLanguage: boolean) => {
+    const { userId } = await engine.createProfile({ languages, strictLanguage });
+    return (await engine.recommend(userId, { count: 10, mood: "pop" })).songs.map((s) => s.track.title).sort();
+  };
+  assert.deepEqual(await titles(["fa"], true), ["Plain", "پیچک"]);
+  assert.deepEqual(await titles(["en"], true), ["Plain", "Song"]);
+  assert.deepEqual(await titles(["fa"], false), ["Plain", "Sarki", "Song", "پیچک"]);
+});
+
+test("songs from the chosen decades rank higher", async () => {
+  const provider: Provider = {
+    id: "years",
+    chartsByCountry: async () => [
+      { ...t("New", "Recent"), year: 2015 },
+      { ...t("Old", "Classic"), year: 1985 },
+    ],
+  };
+  const { engine } = setup(provider);
+  const order = async (decades: number[]) => {
+    const { userId } = await engine.createProfile({ country: "ES", decades });
+    return (await engine.recommend(userId, { count: 2 })).songs.map((s) => s.track.title);
+  };
+  assert.deepEqual(await order([2010]), ["Recent", "Classic"]);
+  assert.deepEqual(await order([1980]), ["Classic", "Recent"]);
+  await assert.rejects(() => engine.createProfile({ decades: [1985] }), RangeError);
+});
+
 test("picked genres and every chosen region are fetched", async () => {
   const asked: string[] = [];
   const registry = new ProviderRegistry();

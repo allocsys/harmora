@@ -1,7 +1,7 @@
 /** The "My taste" menu: one message, edited in place, to view, add and remove what the listener likes. */
 import { createHash } from "node:crypto";
 import { normalizeText } from "@harmora/core";
-import type { RecommendationEngine, UserProfile } from "@harmora/core";
+import type { Adventure, RecommendationEngine, UserProfile } from "@harmora/core";
 import type { Button, TelegramUser } from "./api.ts";
 import type { Lang } from "./text.ts";
 
@@ -27,6 +27,10 @@ const GENRES: readonly (readonly [tag: string, en: string, fa: string])[] = [
 ];
 
 const REGIONS = ["IR", "US", "GB", "DE", "FR", "TR", "ES", "IT", "BR", "IN", "KR", "JP"];
+const ADVENTURES = ["familiar", "balanced", "adventurous"] as const;
+const LANGUAGES = ["fa", "en", "tr", "ar", "es", "de", "fr", "ko", "ja", "hi"];
+const DECADES = [1960, 1970, 1980, 1990, 2000, 2010, 2020];
+const PERSIAN_DIGITS = "۰۱۲۳۴۵۶۷۸۹";
 
 const en = {
   button: "🎛 My taste",
@@ -47,6 +51,21 @@ const en = {
   askSong: "Send the song as: Artist - Title",
   badSong: "Please send it as: Artist - Title",
   home_: "‹ Menu",
+  steer: "🎚 Steering",
+  steerHome: "Tune how I pick songs.",
+  familiar: "🏠 Familiar",
+  balanced: "⚖️ Balanced",
+  adventurous: "🧭 Adventurous",
+  languages: "🗣 Languages",
+  languageList: "Tap the languages you like.",
+  strictOn: "✅ Only these languages",
+  strictOff: "Only these languages",
+  decades: "📅 Decades",
+  decadeList: "Tap the decades you like most.",
+  age: "🎂 Age",
+  askAge: "Send your age as a number (10 to 100).",
+  badAge: "Please send a number between 10 and 100.",
+  clearAge: "Clear my age",
   suggest: "🎵 Suggest songs",
 };
 
@@ -69,6 +88,21 @@ const fa: typeof en = {
   askSong: "آهنگ را این‌طور بفرست: خواننده - نام آهنگ",
   badSong: "لطفاً این‌طور بفرست: خواننده - نام آهنگ",
   home_: "‹ منو",
+  steer: "🎚 تنظیم پیشنهادها",
+  steerHome: "نحوه انتخاب آهنگ‌ها را تنظیم کن.",
+  familiar: "🏠 آشنا",
+  balanced: "⚖️ متعادل",
+  adventurous: "🧭 ماجراجویانه",
+  languages: "🗣 زبان‌ها",
+  languageList: "زبان‌هایی که دوست داری را انتخاب کن.",
+  strictOn: "✅ فقط این زبان‌ها",
+  strictOff: "فقط این زبان‌ها",
+  decades: "📅 دهه‌ها",
+  decadeList: "دهه‌هایی که بیشتر دوست داری را انتخاب کن.",
+  age: "🎂 سن",
+  askAge: "سنت را به‌صورت عدد بفرست (۱۰ تا ۱۰۰).",
+  badAge: "لطفاً عددی بین ۱۰ و ۱۰۰ بفرست.",
+  clearAge: "پاک کردن سن",
   suggest: "🎵 آهنگ پیشنهاد بده",
 };
 
@@ -94,9 +128,9 @@ export interface MenuOptions {
 
 export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOptions) {
   // What the next typed message is meant to add. In memory only.
-  const awaiting = new Map<number, "artist" | "song">();
+  const awaiting = new Map<number, "artist" | "song" | "age">();
 
-  const back = (lang: Lang): Button => ({ text: TEXT[lang].home_, callback_data: "m:home" });
+  const back = (lang: Lang, data = "m:home"): Button => ({ text: TEXT[lang].home_, callback_data: data });
 
   function home(lang: Lang): Screen {
     const t = TEXT[lang];
@@ -106,6 +140,7 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
         [{ text: t.artists, callback_data: "m:a:0" }, { text: t.genres, callback_data: "m:g" }],
         [{ text: t.regions, callback_data: "m:r" }, { text: t.songs, callback_data: "m:s:0" }],
         [{ text: t.avoided, callback_data: "m:v:0" }],
+        [{ text: t.steer, callback_data: "m:t" }],
         [{ text: t.suggest, callback_data: "go" }],
       ],
     };
@@ -163,14 +198,19 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
   }
 
   /** Toggle buttons, two to a row. */
-  function toggles(lang: Lang, title: string, options: readonly { label: string; on: boolean; data: string }[]): Screen {
+  function toggles(
+    lang: Lang,
+    title: string,
+    options: readonly { label: string; on: boolean; data: string }[],
+    up = "m:home",
+  ): Screen {
     const buttons: Button[][] = [];
     for (const [i, option] of options.entries()) {
       const button = { text: option.on ? `✅ ${option.label}` : option.label, callback_data: option.data };
       if (i % 2 === 0) buttons.push([button]);
       else buttons.at(-1)!.push(button);
     }
-    buttons.push([back(lang)]);
+    buttons.push([back(lang, up)]);
     return { text: title, buttons };
   }
 
@@ -204,6 +244,39 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
     );
   }
 
+  /** How to steer suggestions: adventure, languages, decades and age. */
+  function steer(lang: Lang, profile: UserProfile): Screen {
+    const t = TEXT[lang];
+    const current = profile.adventure ?? "balanced";
+    const buttons: Button[][] = [
+      ADVENTURES.map((a) => ({ text: current === a ? `✅ ${t[a]}` : t[a], callback_data: `m:ad:${a}` })),
+      [{ text: t.languages, callback_data: "m:l" }, { text: t.decades, callback_data: "m:d" }],
+      [{ text: profile.strictLanguage ? t.strictOn : t.strictOff, callback_data: "m:ls" }],
+      [{ text: profile.age === undefined ? t.age : `${t.age}: ${profile.age}`, callback_data: "m:age" }],
+    ];
+    if (profile.age !== undefined) buttons.push([{ text: t.clearAge, callback_data: "m:agex" }]);
+    buttons.push([back(lang)]);
+    return { text: t.steerHome, buttons };
+  }
+
+  const languages = (lang: Lang, profile: UserProfile) => {
+    const names = new Intl.DisplayNames([lang], { type: "language" });
+    return toggles(
+      lang,
+      TEXT[lang].languageList,
+      LANGUAGES.map((code) => ({ label: names.of(code) ?? code, on: profile.languages.includes(code), data: `m:lt:${code}` })),
+      "m:t",
+    );
+  };
+
+  const decades = (lang: Lang, profile: UserProfile) =>
+    toggles(
+      lang,
+      TEXT[lang].decadeList,
+      DECADES.map((decade) => ({ label: `${decade}s`, on: profile.decades?.includes(decade) ?? false, data: `m:dt:${decade}` })),
+      "m:t",
+    );
+
   const toggled = (list: readonly string[], value: string) =>
     list.includes(value) ? list.filter((v) => v !== value) : [...list, value];
 
@@ -219,6 +292,34 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
         const favoriteArtists = profile.favoriteArtists.filter((name) => idOf(name) !== value);
         return artists(lang, await engine.updateProfile(profile.userId, { favoriteArtists }));
       }
+      case "t":
+        return steer(lang, profile);
+      case "ad": {
+        if (!ADVENTURES.some((a) => a === value)) return steer(lang, profile);
+        return steer(lang, await engine.updateProfile(profile.userId, { adventure: value as Adventure }));
+      }
+      case "ls":
+        return steer(lang, await engine.updateProfile(profile.userId, { strictLanguage: !profile.strictLanguage }));
+      case "l":
+        return languages(lang, profile);
+      case "lt": {
+        if (!LANGUAGES.includes(value)) return languages(lang, profile);
+        return languages(lang, await engine.updateProfile(profile.userId, { languages: toggled(profile.languages, value) }));
+      }
+      case "d":
+        return decades(lang, profile);
+      case "dt": {
+        const decade = Number(value);
+        if (!DECADES.includes(decade)) return decades(lang, profile);
+        const chosen = profile.decades ?? [];
+        const next = chosen.includes(decade) ? chosen.filter((d) => d !== decade) : [...chosen, decade];
+        return decades(lang, await engine.updateProfile(profile.userId, { decades: next }));
+      }
+      case "age":
+        awaiting.set(user.id, "age");
+        return { text: TEXT[lang].askAge, buttons: [[back(lang, "m:t")]] };
+      case "agex":
+        return steer(lang, await engine.updateProfile(profile.userId, { age: undefined }));
       case "v":
         return avoided(lang, profile, Number(value) || 0);
       case "vx": {
@@ -273,7 +374,22 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
 
     /** Handles typed text if the menu asked for it. Artist names are left to the caller. */
     async typed(chatId: number, user: TelegramUser, text: string): Promise<boolean> {
-      if (awaiting.get(user.id) !== "song") {
+      const asked = awaiting.get(user.id);
+      if (asked === "age") {
+        const lang = langOf(user);
+        const digits = text.replace(/[۰-۹]/g, (d) => String(PERSIAN_DIGITS.indexOf(d)));
+        const age = /^\d{1,3}$/.test(digits) ? Number(digits) : 0;
+        if (age < 10 || age > 100) {
+          await send(chatId, TEXT[lang].badAge, [[back(lang, "m:t")]]);
+          return true;
+        }
+        awaiting.delete(user.id);
+        const updated = await engine.updateProfile((await ensureProfile(user)).userId, { age });
+        const view = steer(lang, updated);
+        await send(chatId, view.text, view.buttons);
+        return true;
+      }
+      if (asked !== "song") {
         awaiting.delete(user.id);
         return false;
       }
