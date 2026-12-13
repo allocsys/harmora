@@ -27,6 +27,8 @@ const GENRES: readonly (readonly [tag: string, en: string, fa: string])[] = [
   ["persian traditional", "Persian traditional", "سنتی ایرانی"],
 ];
 
+/** Countries Deezer publishes a chart for, offered for exploring. */
+const CHARTS = ["TR", "US", "GB", "DE", "FR", "ES", "IT", "BR", "JP", "KR", "MX", "EG", "SA", "LB", "SE", "NG"];
 const REGIONS = ["IR", "US", "GB", "DE", "FR", "TR", "ES", "IT", "BR", "IN", "KR", "JP"];
 const ADVENTURES = ["familiar", "balanced", "adventurous"] as const;
 const POPULARITIES = ["hits", "any", "obscure"] as const;
@@ -100,6 +102,8 @@ const en = {
   exportButton: "📤 Export",
   more: "…and {n} more. Export sends them all.",
   bubble: "🫧 Bubble score",
+  explore: "🗺 Region explorer",
+  exploreHome: "What's charting where? Pick a country.",
   bubbleLabels: "Narrow|Balanced|Wide",
   bubbleText:
     "Your taste bubble: {score}/100 ({label})\n\nYour liked songs spread over about {styles} styles and {artists} artists. The most common style is {top}, in {share}% of them.\n\nHigher means wider. To widen it, try Adventurous in Settings > Steering.",
@@ -183,6 +187,8 @@ const fa: typeof en = {
   exportButton: "📤 خروجی",
   more: "…و {n} مورد دیگر. خروجی همه را می‌فرستد.",
   bubble: "🫧 حباب سلیقه",
+  explore: "🗺 گشت‌وگذار کشورها",
+  exploreHome: "کجا چه چیزی محبوب است؟ یک کشور انتخاب کن.",
   bubbleLabels: "تنگ|متعادل|گسترده",
   bubbleText:
     "حباب سلیقه‌ات: {score} از ۱۰۰ ({label})\n\nآهنگ‌های محبوبت حدود {styles} سبک و {artists} خواننده را در بر می‌گیرد. رایج‌ترین سبک {top} است، در {share}٪ آن‌ها.\n\nعدد بالاتر یعنی سلیقه‌ی گسترده‌تر. برای گسترده‌تر شدن، «ماجراجویانه» را در تنظیمات > تنظیم پیشنهادها امتحان کن.",
@@ -262,9 +268,22 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
       [{ text: TEXTS[lang].calibrateButton, callback_data: "cal" }],
       [{ text: TEXTS[lang].battleButton, callback_data: "battle" }],
       [{ text: TEXTS[lang].blindButton, callback_data: "blind" }],
+      [{ text: TEXT[lang].explore, callback_data: "m:look" }],
       [back(lang)],
     ],
   });
+
+  function explore(lang: Lang): Screen {
+    const names = new Intl.DisplayNames([lang], { type: "region" });
+    const buttons: Button[][] = [];
+    for (const [i, code] of CHARTS.entries()) {
+      const button = { text: names.of(code) ?? code, callback_data: `rg:${code}` };
+      if (i % 2 === 0) buttons.push([button]);
+      else buttons.at(-1)!.push(button);
+    }
+    buttons.push([back(lang, "m:p")]);
+    return { text: TEXT[lang].exploreHome, buttons };
+  }
 
   function music(lang: Lang): Screen {
     const t = TEXT[lang];
@@ -614,6 +633,8 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
         const tag = (profile.mutedTags ?? []).find((t) => idOf(t) === value);
         return learnedTags(lang, tag === undefined ? profile : await engine.unmuteTag(profile.userId, tag));
       }
+      case "look":
+        return explore(lang);
       case "bub":
         return bubble(lang, profile);
       case "c":

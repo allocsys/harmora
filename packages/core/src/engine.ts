@@ -87,6 +87,11 @@ export interface RecommendOptions {
   readonly mood?: string;
   /** Deals only songs found for `mood`, not the listener's usual mix. */
   readonly moodOnly?: boolean;
+  /**
+   * Deals only songs from this country's chart, whatever the listener's own regions and
+   * languages: they asked to look around there.
+   */
+  readonly chart?: string;
   /** Deals only songs close to this one: its similar tracks and similar artists. */
   readonly like?: TrackRef;
   readonly count: number;
@@ -150,6 +155,8 @@ export interface GuessStats {
 const MIN_GUESS_HISTORY = 8;
 const GUESS_SESSION = "guess-stats";
 /** Songs the listener said they already know; the newest are kept. */
+/** How far down a chart to look when exploring one country. */
+const CHART_DEPTH = 50;
 const KNOWN_SESSION = "known-songs";
 const MAX_KNOWN_SONGS = 1000;
 
@@ -464,7 +471,7 @@ export class RecommendationEngine {
     );
     await this.#rememberAliases(userId, remembered, learned);
     const taste = buildTaste(profile, ratings, keyOf);
-    const { pool, proxySupport, failures: collectFailures } = await this.#collect(profile, ratings, taste, options.mood, calibration, options.like);
+    const { pool, proxySupport, failures: collectFailures } = await this.#collect(profile, ratings, taste, options.mood, calibration, options.like, options.chart);
     const failures = [...aliasFailures, ...collectFailures];
 
     const avoided = new Set(profile.avoidArtists.map(keyOf));
@@ -496,7 +503,8 @@ export class RecommendationEngine {
       const liking = taste.artists.get(artist) ?? 0;
       if (known.has(id) || knownWorks.has(workOf(item.track)) || avoided.has(artist) || liking <= REJECTED_TASTE) continue;
       if (options.moodOnly && !item.sources.has("mood")) continue;
-      if (profile.strictLanguage && profile.languages.length > 0 && !languageAllowed(item.track, profile.languages)) continue;
+      const strict = profile.strictLanguage && profile.languages.length > 0 && options.chart === undefined;
+      if (strict && !languageAllowed(item.track, profile.languages)) continue;
       if (profile.hideExplicit && item.track.explicit === true) continue;
       if (muted.size > 0 && item.track.tags.some((tag) => muted.has(normalizeText(tag)))) continue;
       // A song from a genre the listener picked is a new artist in their taste, not a random stab.
@@ -1106,6 +1114,7 @@ export class RecommendationEngine {
     mood: string | undefined,
     calibration = false,
     like?: TrackRef,
+    chart?: string,
   ): Promise<{ pool: Map<string, Pooled>; proxySupport: Map<string, number>; failures: ProviderFailure[] }> {
     const registry = this.#registry;
     const pool = new Map<string, Pooled>();
@@ -1153,6 +1162,12 @@ export class RecommendationEngine {
         item.reasons.set(JSON.stringify(reason), reason);
       }
     };
+
+    if (chart !== undefined) {
+      const country = chart.toUpperCase();
+      add("country-chart", { kind: "country-chart", country }, await registry.queryTracks("chartsByCountry", country, CHART_DEPTH));
+      return { pool, proxySupport: new Map<string, number>(), failures };
+    }
 
     if (like !== undefined) {
       const seed = { title: like.title, artist: like.artist };

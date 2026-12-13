@@ -206,6 +206,9 @@ export function describeReason(reason: RecommendationReason, lang: Lang): string
     case "mood":
       return isFa ? `حال‌وهوای ${reason.mood}` : `${reason.mood} mood`;
     case "country-chart":
-      return isFa ? "محبوب در کشورت" : `popular in ${reason.country}`;
+    {
+      const country = new Intl.DisplayNames([lang], { type: "region" }).of(reason.country) ?? reason.country;
+      return isFa ? `محبوب در ${country}` : `popular in ${country}`;
+    }
   }
 }

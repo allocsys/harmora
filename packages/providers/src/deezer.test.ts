@@ -89,6 +89,16 @@ test("country charts use only Deezer's own playlist", async () => {
   assert.deepEqual(await provider.chartsByCountry?.("IR", 5), []);
 });
 
+test("country charts are looked up under Deezer's own names", async () => {
+  for (const [code, title] of [["US", "Top USA"], ["GB", "Top UK"], ["TR", "Top Turkey"]] as const) {
+    const { provider } = make({
+      "/search/playlist": { data: [{ id: 2, title, user: { name: "Deezer Charts" } }] },
+      "/playlist/2/tracks": { data: [song(5, "Hit", "Star")] },
+    });
+    assert.equal((await provider.chartsByCountry?.(code, 5))?.length, 1, code);
+  }
+});
+
 test("tracksByTag reads the best playlist and tags its songs", async () => {
   const { provider } = make({
     "/search/playlist": { data: [{ id: 7 }] },

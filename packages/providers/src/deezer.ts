@@ -54,6 +54,15 @@ function ids(id: unknown): Readonly<Record<string, string>> {
   return typeof id === "number" ? { deezer: String(id) } : {};
 }
 
+/** Where Deezer's chart titles differ from the standard English country name. */
+const CHART_NAMES: Record<string, string> = {
+  US: "USA",
+  GB: "UK",
+  TR: "Turkey",
+  CZ: "Czech Republic",
+  CI: "Ivory Coast",
+};
+
 /** Deezer's rank runs from 0 to about a million for the biggest hits. */
 const MAX_RANK = 1_000_000;
 
@@ -226,7 +235,8 @@ export function createDeezerProvider(options: DeezerOptions = {}): Provider {
       if (!/^[A-Za-z]{2}$/.test(country)) {
         throw new RangeError(`Expected an ISO 3166-1 alpha-2 country code, got "${country}"`);
       }
-      const title = `top ${regionNames.of(country.toUpperCase())}`;
+      const code = country.toUpperCase();
+      const title = `top ${CHART_NAMES[code] ?? regionNames.of(code)}`;
       const found = items(await call("/search/playlist", { q: title, limit: 10 }));
       const official = found.find(
         (p) =>
