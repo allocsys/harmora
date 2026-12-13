@@ -158,6 +158,39 @@ test("a brand-new listener can start with a blind set", async () => {
   assert.match(sent.find((s) => s.method === "sendPhoto")!.params.caption, /Mystery song/);
 });
 
+test("the emerging radar deals only quiet songs and keeps its More button", async () => {
+  const sent: { method: string; params: Record<string, any> }[] = [];
+  const registry = new ProviderRegistry();
+  registry.register({
+    ...provider,
+    artistTopTracks: async () => [
+      { title: "Loud", artist: "Big", tags: [], externalIds: {}, popularity: 0.9 },
+      { title: "Hush", artist: "Small", tags: [], externalIds: {}, popularity: 0.04 },
+    ],
+  });
+  const store = new InMemoryUserStore();
+  const dispatch = createBot({
+    api: async (method, params = {}) => {
+      sent.push({ method, params });
+      return { message_id: 100 };
+    },
+    engine: new RecommendationEngine({ registry, store, random: () => 0 }),
+    store,
+    log: () => {},
+  });
+  const from = { id: 7 };
+  const chat = { id: 7, type: "private" };
+  await dispatch({ update_id: 1, message: { message_id: 1, from, chat, text: "Googoosh" } });
+  sent.length = 0;
+  await dispatch({
+    update_id: 2,
+    callback_query: { id: "cb", from, data: "em", message: { message_id: 100, chat } },
+  });
+  const card = sent.find((s) => s.method === "sendPhoto")!.params;
+  assert.match(card.caption, /Hush/);
+  assert.ok(!JSON.stringify(sent).includes("Loud"));
+});
+
 test("a brand-new listener can explore a country's chart from the menu", async () => {
   const sent: { method: string; params: Record<string, any> }[] = [];
   const registry = new ProviderRegistry();
@@ -1240,7 +1273,7 @@ test("the menu's sub-menus cover what the commands did", async () => {
   await say("/menu");
   assert.deepEqual(data(), ["go", "m:md", "m:p", "m:m", "m:o"]);
   await press("m:p");
-  assert.deepEqual(data(), ["cal", "battle", "blind", "m:look", "m:home"]);
+  assert.deepEqual(data(), ["cal", "battle", "blind", "m:look", "em", "m:home"]);
   await press("m:v:0");
   assert.ok(data().includes("m:vadd") && data().includes("m:m"));
   await press("m:vadd");
