@@ -54,6 +54,8 @@ export interface ProfileInput {
   readonly favoriteArtists?: readonly string[];
   readonly favoriteTracks?: readonly TrackRef[];
   readonly avoidArtists?: readonly string[];
+  /** Styles the listener never wants: songs with these tags are hidden. */
+  readonly mutedTags?: readonly string[];
   /** Default `balanced`. */
   readonly adventure?: Adventure;
   /** Hide songs known to be in a language outside `languages`. */
