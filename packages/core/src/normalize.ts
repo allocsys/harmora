@@ -36,3 +36,25 @@ export function normalizeText(value: string): string {
 export function trackKey(ref: TrackRef): string {
   return `${normalizeText(ref.artist)}\u0000${normalizeText(ref.title)}`;
 }
+
+// Words that mark another version of the same song, not another song.
+const VERSION_WORDS =
+  /\b(remix(?:ed)?|mix|live|remaster(?:ed)?|acoustic|instrumental|karaoke|demo|edit|version|session|sessions|unplugged|reprise|rework|re-?recorded|mono|stereo|deluxe|bonus track|bootleg|extended|feat\.?|ft\.?|featuring)\b|ریمیکس|ریمیکس‌|زنده|اجرای زنده|کارائوکی|بی‌کلام/i;
+
+/**
+ * The title with its version marks taken off: "Sorrow (Remix 2019)", "Sorrow - 2011 Remastered
+ * Version" and "Sorrow (Live at Wembley)" all become "sorrow". Brackets and dash endings are only
+ * cut when they hold a version word, so "(I Can't Get No) Satisfaction" and "Part 2" stay as they are.
+ */
+export function workTitle(title: string): string {
+  const cut = title
+    .replace(/[([{][^)\]}]*[)\]}]/g, (group) => (VERSION_WORDS.test(group) ? " " : group))
+    .replace(/\s+[-–—:]\s+(.*)$/, (rest, tail: string) => (VERSION_WORDS.test(tail) ? "" : rest));
+  const plain = normalizeText(cut).replace(/[\s\-–—:,.;]+$/g, "");
+  return plain === "" ? normalizeText(title) : plain;
+}
+
+/** Whether the title names a version rather than the song itself. */
+export function isVersion(title: string): boolean {
+  return workTitle(title) !== normalizeText(title);
+}

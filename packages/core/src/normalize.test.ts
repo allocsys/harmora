@@ -34,3 +34,26 @@ test("trackKey matches the same Persian song typed with different yeh/kaf", () =
   const b = trackKey({ artist: "\u0643\u064A\u0627\u0646", title: "\u0645\u064A \u0631\u0645" });
   assert.equal(a, b);
 });
+
+test("workTitle drops version marks but keeps real parts of a title", async () => {
+  const { workTitle, isVersion } = await import("./index.ts");
+  for (const title of [
+    "Sorrow (Remix 2019)",
+    "Sorrow - 2011 Remastered Version",
+    "Sorrow (Live at Wembley)",
+    "Sorrow [Radio Edit]",
+    "Sorrow (Acoustic)",
+    "Sorrow (feat. Someone)",
+    "SORROW - Live",
+  ]) {
+    assert.equal(workTitle(title), "sorrow", title);
+    assert.ok(isVersion(title), title);
+  }
+  assert.ok(!isVersion("Sorrow"));
+  assert.equal(workTitle("(I Can't Get No) Satisfaction"), "(i can't get no) satisfaction");
+  assert.equal(workTitle("Dance With Me (Pt. 2)"), "dance with me (pt. 2)");
+  assert.notEqual(workTitle("Song Part 2"), workTitle("Song"));
+  assert.equal(workTitle("زنده"), "زنده");
+  assert.equal(workTitle("می‌رم (اجرای زنده)"), workTitle("می‌رم"));
+  assert.equal(workTitle("(Remix)"), "(remix)");
+});

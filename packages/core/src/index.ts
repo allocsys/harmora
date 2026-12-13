@@ -12,7 +12,7 @@ export type {
 } from "./provider.ts";
 export { plainArtistKey, resolveArtistKeys } from "./aliases.ts";
 export type { AliasOptions, AliasResolution, ArtistKey } from "./aliases.ts";
-export { normalizeText, trackKey } from "./normalize.ts";
+export { isVersion, normalizeText, trackKey, workTitle } from "./normalize.ts";
 export { ProviderRegistry } from "./provider.ts";
 export { RecommendationEngine, UnknownSongError, UnknownUserError, songId } from "./engine.ts";
 export type {

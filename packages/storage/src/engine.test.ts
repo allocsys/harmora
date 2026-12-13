@@ -775,3 +775,46 @@ test("star guesses come from earlier ratings, wait for enough of them, and are s
   assert.deepEqual(await engine.scoreGuess(userId, 5, 4), { total: 2, exact: 1, close: 2 });
   assert.deepEqual(await engine.scoreGuess(userId, 5, 2), { total: 3, exact: 1, close: 2 });
 });
+
+const versions: Provider = {
+  id: "versions",
+  artistTopTracks: async (artist) => [
+    t(artist, "Sorrow (Live at Wembley)"),
+    t(artist, "Sorrow - 2011 Remastered Version"),
+    t(artist, "Sorrow"),
+    t(artist, "Sorrow (Remix 2019)"),
+    t(artist, "Other Song"),
+    t(artist, "Third Song"),
+  ],
+};
+
+test("remixes, live takes and remasters of one song are suggested once, as the plain title", async () => {
+  const { engine } = setup(versions);
+  const { userId } = await engine.createProfile({ favoriteArtists: ["Pink"] });
+  const { songs } = await engine.recommend(userId, { count: 8 });
+  const sorrows = songs.filter((s) => s.track.title.startsWith("Sorrow"));
+  assert.deepEqual(sorrows.map((s) => s.track.title), ["Sorrow"]);
+});
+
+test("with no plain title, one version is kept; and a version of a rated song is not suggested", async () => {
+  const noPlain: Provider = {
+    id: "noplain",
+    artistTopTracks: async (artist) => [t(artist, "Sorrow (Live)"), t(artist, "Sorrow (Remix 2019)"), t(artist, "Other Song")],
+  };
+  const { engine } = setup(noPlain);
+  const { userId } = await engine.createProfile({ favoriteArtists: ["Pink"] });
+  const first = await engine.recommend(userId, { count: 8 });
+  const kept = first.songs.filter((s) => s.track.title.startsWith("Sorrow"));
+  assert.equal(kept.length, 1);
+
+  // Rating that version means the other one is the same song again.
+  await engine.recordRating(userId, kept[0]!.songId, 4);
+  const second = await engine.recommend(userId, { count: 8 });
+  assert.ok(!second.songs.some((s) => s.track.title.startsWith("Sorrow")));
+  assert.ok(second.songs.some((s) => s.track.title === "Other Song"));
+
+  // So does naming the plain title as a favorite.
+  const named = await engine.createProfile({ favoriteArtists: ["Pink"], favoriteTracks: [{ artist: "Pink", title: "Sorrow" }] });
+  const third = await engine.recommend(named.userId, { count: 8 });
+  assert.ok(!third.songs.some((s) => s.track.title.startsWith("Sorrow")));
+});
