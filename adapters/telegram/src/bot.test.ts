@@ -131,19 +131,20 @@ test("low ratings on new artists ask once what is wrong and keep the answer", as
   await store.saveSongs(userId, songs);
   sent.length = 0;
   const caption = () => String(sent.filter((s) => s.method === "editMessageMedia").at(-1)?.params.media.caption);
-  for (const { songId } of songs.slice(0, 5)) await press(`r:${songId}:1`);
-  assert.doesNotMatch(caption(), /Should I suggest fewer/);
-  await press("r:p6:1");
+  for (const { songId } of songs.slice(0, 2)) await press(`r:${songId}:1`);
+  assert.doesNotMatch(caption(), /You rated these new songs low/);
+  await press("r:p3:1");
   // The question is part of the card, under its usual buttons, not a new message.
-  assert.match(caption(), /Should I suggest fewer/);
+  assert.match(caption(), /You rated these new songs low/);
   const data = sent.at(-1)!.params.reply_markup.inline_keyboard.map((row: any) => row[0].callback_data);
   assert.ok(data.includes("c:yes"));
   assert.ok(data.includes("c:no") && data.includes("c:other"));
+  assert.match(caption(), /t3 — a3 \(1⭐\)/);
   await press("c:yes");
-  assert.doesNotMatch(caption(), /Should I suggest fewer/);
+  assert.doesNotMatch(caption(), /You rated these new songs low/);
   assert.equal(sent.at(-1)!.params.reply_markup.inline_keyboard.length, 3);
-  await press("r:p7:1");
-  assert.doesNotMatch(caption(), /Should I suggest fewer/);
+  await press("r:p4:1");
+  assert.doesNotMatch(caption(), /You rated these new songs low/);
   assert.ok(!sent.some((s) => s.method === "sendMessage"));
   const [answer] = (await profile())!.proxyFeedback!.answers!;
   assert.deepEqual(answer && "trait" in answer && [answer.trait, answer.agreed], [{ kind: "tag", value: "pop" }, true]);
@@ -311,4 +312,33 @@ test("'something else' takes a typed answer instead of saving it as artists", as
   );
   await say("Dariush");
   assert.deepEqual((await profile())!.favoriteArtists, ["Ebi", "Dariush"]);
+});
+
+test("after a no, each low song gets its own reason", async () => {
+  const { sent, say, press, profile, store } = setup();
+  await say("Googoosh");
+  const userId = (await profile())!.userId;
+  const songs = [1, 2, 3].map((n) => ({
+    songId: `p${n}`,
+    track: { title: `t${n}`, artist: `a${n}`, tags: ["pop"], externalIds: {} },
+    group: "proxy" as const,
+  }));
+  await say("/suggest");
+  await store.saveSongs(userId, songs);
+  for (const { songId } of songs) await press(`r:${songId}:1`);
+  const data = () =>
+    sent
+      .filter((s) => s.method === "editMessageMedia")
+      .at(-1)!
+      .params.reply_markup.inline_keyboard.flat()
+      .map((b: any) => b.callback_data);
+  await press("c:no");
+  assert.ok(data().includes("s:p1"));
+  await press("s:p1");
+  assert.ok(data().includes("w:p1:singer"));
+  await press("w:p1:singer");
+  assert.ok(!data().includes("s:p1") && data().includes("s:p2"));
+  assert.deepEqual((await profile())!.avoidArtists, ["a1"]);
+  await press("c:skip");
+  assert.ok(!data().includes("s:p2"));
 });

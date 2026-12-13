@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { resolveArtistKeys } from "./aliases.ts";
-import { activeAnswers, sharedTrait } from "./feedback.ts";
+import { activeAnswers, sharedTrait, traitsOf } from "./feedback.ts";
 import { normalizeText, trackKey } from "./normalize.ts";
 import type { ProviderFailure, ProviderRegistry, TrackQueryResult } from "./provider.ts";
 import { buildTaste, regionsOf, scoreTrack } from "./scoring.ts";
 import type { SourceKind, Taste } from "./scoring.ts";
 import type { RatingValue, RecommendationGroup, Track, TrackRef, UserId } from "./types.ts";
-import type { ProfileInput, ProxyAnswer, ProxyComplaint, ProxyTrait, StoredRating, UserProfile, UserStore } from "./user.ts";
+import type { ProfileInput, ProxyAnswer, ProxyComplaint, ProxyQuestion, ProxyTrait, SongProblem, StoredRating, UserProfile, UserStore } from "./user.ts";
 
 const PER_SOURCE_LIMIT = 30;
 const MAX_SEED_TRACKS = 5;
@@ -28,11 +28,11 @@ const NOTE_PATTERNS: readonly (readonly [ProxyComplaint, RegExp])[] = [
 ];
 /** A listener whose taste on an artist is this low or lower never sees that artist again. */
 const REJECTED_TASTE = -1;
-/** Proxy ratings needed, and the average at or below which the listener is asked what is wrong. */
-const FEEDBACK_MIN_RATINGS = 6;
-const FEEDBACK_MAX_AVERAGE = 2.5;
-/** Only the latest ratings are searched for a pattern. */
-const FEEDBACK_WINDOW = 12;
+/** Low-rated proxy songs needed before asking about them, and the most listed at once. */
+const FEEDBACK_MIN_LOWS = 3;
+const FEEDBACK_MAX_LOWS = 5;
+/** Tags pushed down when the style of a song was the problem. */
+const MAX_STYLE_TAGS = 3;
 const MAX_GOOD_EXAMPLES = 20;
 const MAX_ANSWERS = 20;
 const DEFAULT_MAX_ALIAS_LOOKUPS = 12;
@@ -77,13 +77,21 @@ export interface RecommendResult {
   readonly failures: readonly ProviderFailure[];
 }
 
-/** Whether the listener should be asked what is wrong with the suggestions that are new to them. */
+/** One low-rated song the listener is asked about. */
+export interface ProxyLow {
+  readonly songId: string;
+  readonly track: Track;
+  readonly value: RatingValue;
+  /** The problems that can be named for this song. */
+  readonly problems: readonly SongProblem[];
+}
+
+/** Whether the listener should be asked about low-rated suggestions that are new to them. */
 export interface ProxyFeedbackState {
   readonly due: boolean;
-  /** Proxy songs rated since the listener was last asked. */
-  readonly ratings: number;
-  readonly average: number;
-  /** What the low-rated songs have in common; set exactly when `due`. */
+  /** The songs to ask about; empty unless `due`. */
+  readonly lows: readonly ProxyLow[];
+  /** What most of them have in common, if anything. */
   readonly trait?: ProxyTrait;
 }
 
@@ -349,20 +357,19 @@ export class RecommendationEngine {
   }
 
   /**
-   * Whether the listener should be asked about something. That takes enough
-   * low ratings of songs that are new to them since they were last asked, and
-   * a trait those songs share that the ones they like mostly don't. Ratings
-   * without such a pattern already lower their own artist and tags.
+   * Whether the listener should be asked about songs new to them that they
+   * rated 1 or 2 since they were last asked. When those songs share a trait that
+   * the ones they like mostly don't, it is named, for a single yes or no.
    */
   async proxyFeedback(userId: UserId): Promise<ProxyFeedbackState> {
     const profile = await this.#profile(userId);
-    const since = profile.proxyFeedback?.askedAt ?? Number.NEGATIVE_INFINITY;
-    const recent = [...(await this.#store.listRatings(userId, { group: "proxy", after: since }))]
+    const since = profile.proxyFeedback?.askedAt;
+    const recent = await this.#store.listRatings(userId, { group: "proxy", ...(since !== undefined ? { after: since } : {}) });
+    const lows = recent
+      .filter((r) => r.value <= 2 && !r.onlySong)
       .sort((a, b) => b.ratedAt - a.ratedAt)
-      .slice(0, FEEDBACK_WINDOW);
-    const average = recent.length === 0 ? 0 : recent.reduce((sum, r) => sum + r.value, 0) / recent.length;
-    const state = { due: false, ratings: recent.length, average };
-    if (recent.length < FEEDBACK_MIN_RATINGS || average > FEEDBACK_MAX_AVERAGE) return state;
+      .slice(0, FEEDBACK_MAX_LOWS);
+    if (lows.length < FEEDBACK_MIN_LOWS) return { due: false, lows: [] };
 
     const ratings = await this.#store.listRatings(userId);
     const liked: Track[] = [
@@ -370,24 +377,70 @@ export class RecommendationEngine {
       ...profile.favoriteTracks.map((t) => ({ ...t, tags: [], externalIds: {} })),
       ...profile.favoriteArtists.map((artist) => ({ artist, title: "", tags: [], externalIds: {} })),
     ].slice(0, MAX_GOOD_EXAMPLES);
-    const lows = recent.filter((r) => r.value <= 2).map((r) => r.track);
-    const enriched = await this.#withArtistInfo([...lows, ...liked]);
+    const enriched = await this.#withArtistInfo([...lows.map((r) => r.track), ...liked]);
     const skip = new Set(activeAnswers(profile.proxyFeedback?.answers ?? [], ratings).answered);
     // A genre they picked themselves is not something to talk them out of.
     for (const genre of profile.genres ?? []) skip.add(`tag:${normalizeText(genre)}`);
     const trait = sharedTrait(enriched.slice(0, lows.length), enriched.slice(lows.length), skip);
-    return trait === undefined ? state : { ...state, due: true, trait };
+    return {
+      due: true,
+      lows: lows.map(({ songId, value }, i) => {
+        const track = enriched[i]!;
+        const kinds = new Set(traitsOf(track).map((t) => t.kind));
+        const problems: SongProblem[] = ["singer"];
+        if (kinds.has("tag")) problems.push("style");
+        if (kinds.has("script")) problems.push("language");
+        problems.push("song");
+        return { songId, track, value, problems };
+      }),
+      ...(trait !== undefined ? { trait } : {}),
+    };
   }
 
-  /** Records that the question about `trait` was shown, so it is not asked again. */
-  async askedProxyQuestion(userId: UserId, trait: ProxyTrait): Promise<void> {
-    await this.#saveFeedback(userId, { pending: trait });
+  /** Records that the question was shown, so these ratings are not asked about again. */
+  async askedProxyQuestion(userId: UserId, question: ProxyQuestion): Promise<void> {
+    await this.#saveFeedback(userId, { pending: question, asked: true });
   }
 
-  /** The listener's yes or no to the question last shown. Does nothing if none is waiting. */
-  async answerProxyFeedback(userId: UserId, agreed: boolean): Promise<void> {
-    const trait = (await this.#profile(userId)).proxyFeedback?.pending;
-    if (trait !== undefined) await this.#saveFeedback(userId, { answers: [{ trait, agreed, at: this.#now() }] });
+  /** Yes or no to the shared trait. A no leaves the songs to be answered one by one. */
+  async answerProxyTrait(userId: UserId, agreed: boolean): Promise<void> {
+    const pending = (await this.#profile(userId)).proxyFeedback?.pending;
+    if (pending?.trait === undefined) return;
+    await this.#saveFeedback(userId, {
+      answers: [{ trait: pending.trait, agreed, at: this.#now() }],
+      pending: agreed ? undefined : { songIds: pending.songIds },
+    });
+  }
+
+  /** What was wrong with one of the songs asked about. Ignored if it isn't waiting for an answer. */
+  async answerProxySong(userId: UserId, id: string, problem: SongProblem): Promise<void> {
+    const profile = await this.#profile(userId);
+    const pending = profile.proxyFeedback?.pending;
+    if (!pending?.songIds.includes(id)) return;
+    const rating = (await this.#store.listRatings(userId)).find((r) => r.songId === id);
+    if (rating === undefined) return;
+    const answers: ProxyAnswer[] = [];
+    if (problem === "singer") {
+      await this.updateProfile(userId, { avoidArtists: [...new Set([...profile.avoidArtists, rating.track.artist])] });
+    } else if (problem === "song") {
+      await this.#store.saveRating(userId, { ...rating, onlySong: true });
+    } else {
+      const [track] = await this.#withArtistInfo([rating.track]);
+      const picked = new Set((profile.genres ?? []).map(normalizeText));
+      const traits = traitsOf(track!);
+      const wrong =
+        problem === "language"
+          ? traits.filter((t) => t.kind === "script")
+          : traits.filter((t) => t.kind === "tag" && !picked.has(t.value)).slice(0, MAX_STYLE_TAGS);
+      answers.push(...wrong.map((trait) => ({ trait, agreed: true, at: this.#now() })));
+    }
+    const songIds = pending.songIds.filter((songId) => songId !== id);
+    await this.#saveFeedback(userId, { answers, pending: songIds.length > 0 ? { songIds } : undefined });
+  }
+
+  /** Drops the waiting question. */
+  async skipProxyQuestion(userId: UserId): Promise<void> {
+    await this.#saveFeedback(userId, { pending: undefined });
   }
 
   /** The listener's answer in their own words. Phrases it recognizes change the ranking for a while. */
@@ -399,19 +452,25 @@ export class RecommendationEngine {
     await this.#saveFeedback(userId, { answers, note: words });
   }
 
-  /** Each call ends the waiting question unless it sets a new one. */
+  /** `pending` is replaced only when given; only `asked` starts a new window of ratings. */
   async #saveFeedback(
     userId: UserId,
-    change: { readonly pending?: ProxyTrait; readonly answers?: readonly ProxyAnswer[]; readonly note?: string },
+    change: {
+      readonly pending?: ProxyQuestion | undefined;
+      readonly asked?: boolean;
+      readonly answers?: readonly ProxyAnswer[];
+      readonly note?: string;
+    },
   ): Promise<void> {
     const old = (await this.#profile(userId)).proxyFeedback;
     const answers = [...(old?.answers ?? []), ...(change.answers ?? [])].slice(-MAX_ANSWERS);
     const note = change.note ?? old?.note;
+    const pending = "pending" in change ? change.pending : old?.pending;
     await this.updateProfile(userId, {
       proxyFeedback: {
-        askedAt: Math.max(this.#now(), old?.askedAt ?? Number.NEGATIVE_INFINITY),
+        askedAt: change.asked ? this.#now() : (old?.askedAt ?? 0),
         answers,
-        ...(change.pending !== undefined ? { pending: change.pending } : {}),
+        ...(pending !== undefined ? { pending } : {}),
         ...(note !== undefined ? { note } : {}),
       },
     });

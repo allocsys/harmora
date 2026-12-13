@@ -63,7 +63,8 @@ export function buildTaste(
   for (const artist of profile.favoriteArtists) add(artists, artist, 1, artistKey);
   for (const track of profile.favoriteTracks) add(artists, track.artist, 1, artistKey);
   for (const genre of profile.genres ?? []) add(tags, genre, 1);
-  for (const { track, value } of ratings) {
+  for (const { track, value, onlySong } of ratings) {
+    if (onlySong) continue;
     const signal = (value - 3) / 2;
     add(artists, track.artist, signal, artistKey);
     for (const tag of track.tags) add(tags, tag, signal);
