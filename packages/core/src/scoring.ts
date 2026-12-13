@@ -152,9 +152,10 @@ export function scoreTrack(
     if (ageAtRelease >= FORMATIVE_AGES.from && ageAtRelease <= FORMATIVE_AGES.to) score += w.era * boost("wrong-era");
   }
   if (track.year !== undefined && profile.decades?.includes(Math.floor(track.year / 10) * 10)) score += w.decade;
-  // Unknown popularity stays neutral either way, like unknown language.
-  if (track.popularity !== undefined && profile.popularity !== undefined && profile.popularity !== "any") {
-    const known = Math.min(Math.max(track.popularity, 0), 1);
+  // Unknown popularity counts as the middle, so it is neither the best nor the worst fit for either side
+  // (scoring it 0 would rank songs with no reading below even the least popular known ones for hits).
+  if (profile.popularity !== undefined && profile.popularity !== "any") {
+    const known = track.popularity === undefined ? 0.5 : Math.min(Math.max(track.popularity, 0), 1);
     score += w.popularity * (profile.popularity === "hits" ? known : 1 - known);
   }
   if (answers !== undefined) {
