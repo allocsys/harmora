@@ -6,7 +6,7 @@ import type { ProviderFailure, ProviderRegistry, TrackQueryResult } from "./prov
 import { buildTaste, regionsOf, scoreTrack } from "./scoring.ts";
 import type { SourceKind, Taste } from "./scoring.ts";
 import type { RatingValue, RecommendationGroup, Track, TrackRef, UserId } from "./types.ts";
-import type { ProfileInput, ProxyAnswer, ProxyComplaint, ProxyQuestion, ProxyTrait, SongProblem, StoredRating, UserProfile, UserStore } from "./user.ts";
+import type { Adventure, ProfileInput, ProxyAnswer, ProxyComplaint, ProxyQuestion, ProxyTrait, SongProblem, StoredRating, UserProfile, UserStore } from "./user.ts";
 
 const PER_SOURCE_LIMIT = 30;
 const MAX_SEED_TRACKS = 5;
@@ -149,6 +149,22 @@ function countryCode(value: string): string {
   return code;
 }
 
+const ADVENTURES: readonly Adventure[] = ["familiar", "balanced", "adventurous"];
+const PERSO_ARABIC = /[\u0600-\u06FF]/;
+
+function decadeStart(value: number): number {
+  if (!Number.isInteger(value) || value % 10 !== 0 || value < 1900 || value > 2020) {
+    throw new RangeError(`Expected the first year of a decade between 1900 and 2020, got ${value}`);
+  }
+  return value;
+}
+
+/** Songs in a language the listener didn't pick are out. Unknown languages stay, since most songs lack one. */
+function languageAllowed(track: Track, languages: readonly string[]): boolean {
+  if (track.language !== undefined) return languages.includes(track.language);
+  return PERSO_ARABIC.test(`${track.artist} ${track.title}`) ? languages.includes("fa") : true;
+}
+
 /** Trims and validates user input into the stored shape. */
 function buildProfile(userId: UserId, input: ProfileInput): UserProfile {
   const country = input.country === undefined ? undefined : countryCode(input.country);
@@ -163,6 +179,11 @@ function buildProfile(userId: UserId, input: ProfileInput): UserProfile {
     favoriteArtists: cleanList(input.favoriteArtists),
     favoriteTracks: (input.favoriteTracks ?? []).filter((t) => t.title.trim() !== "" && t.artist.trim() !== ""),
     avoidArtists: cleanList(input.avoidArtists),
+    ...(input.adventure !== undefined && ADVENTURES.includes(input.adventure) ? { adventure: input.adventure } : {}),
+    ...(input.strictLanguage === true ? { strictLanguage: true } : {}),
+    ...(input.decades !== undefined && input.decades.length > 0
+      ? { decades: [...new Set(input.decades.map(decadeStart))].sort((a, b) => a - b) }
+      : {}),
     ...(input.proxyFeedback !== undefined ? { proxyFeedback: input.proxyFeedback } : {}),
   };
 }
@@ -194,10 +215,14 @@ function apart<T>(items: readonly T[], artistOf: (item: T) => string): T[] {
 
 const GROUPS: readonly RecommendationGroup[] = ["favorite", "proxy", "wildcard"];
 
-/** About half favorites, three eighths proxies, the rest wildcards: 4 / 3 / 1 for a batch of 8. */
-function quotas(count: number): Record<RecommendationGroup, number> {
-  const favorite = Math.ceil(count * 0.5);
-  const proxy = Math.min(Math.round(count * 0.375), count - favorite);
+/**
+ * Each group's share of a batch. Balanced is about half favorites, three eighths proxies and the
+ * rest wildcards (4 / 3 / 1 of 8); familiar leans on favorites, adventurous on the other two.
+ */
+function quotas(count: number, adventure: Adventure = "balanced"): Record<RecommendationGroup, number> {
+  const [favorites, proxies] = { familiar: [0.75, 0.25], balanced: [0.5, 0.375], adventurous: [0.25, 0.375] }[adventure];
+  const favorite = Math.ceil(count * favorites);
+  const proxy = Math.min(Math.round(count * proxies), count - favorite);
   return { favorite, proxy, wildcard: count - favorite - proxy };
 }
 
@@ -280,6 +305,7 @@ export class RecommendationEngine {
       const artist = keyOf(item.track.artist);
       const liking = taste.artists.get(artist) ?? 0;
       if (known.has(id) || avoided.has(artist) || liking <= REJECTED_TASTE) continue;
+      if (profile.strictLanguage && profile.languages.length > 0 && !languageAllowed(item.track, profile.languages)) continue;
       const group: RecommendationGroup =
         liking > 0 ? "favorite" : item.sources.has("similar-artist") || item.sources.has("similar-track") ? "proxy" : "wildcard";
       const score = scoreTrack(
@@ -312,7 +338,7 @@ export class RecommendationEngine {
       chosen.add(song.songId);
       return true;
     };
-    const share = quotas(count);
+    const share = quotas(count, profile.adventure);
     const picks: Record<RecommendationGroup, Recommendation[]> = { favorite: [], proxy: [], wildcard: [] };
     for (const group of GROUPS) {
       for (const song of scored) {
