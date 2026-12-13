@@ -41,7 +41,7 @@ export type Adventure = "familiar" | "balanced" | "adventurous";
 
 /** What a listener tells us up front. Everything is optional: collect only what helps. */
 export interface ProfileInput {
-  readonly age?: number;
+  readonly age?: number | undefined;
   readonly sex?: string;
   /** ISO 3166-1 alpha-2, used for local charts. */
   readonly country?: string;
