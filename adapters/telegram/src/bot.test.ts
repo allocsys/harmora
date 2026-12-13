@@ -1352,3 +1352,35 @@ test("auto preview is off unless asked for, and flipping quickly fetches only fo
   assert.equal(bot.audio().length, 1);
   assert.match(bot.audio()[0]!.title, /song 1$/);
 });
+
+test("auto preview: a tapped Preview replaces the card's audio instead of adding one, and goes when the card moves on", async () => {
+  const bot = autoPreviewBot(true);
+  await bot.say("Googoosh");
+  await bot.say("/suggest");
+  await bot.settle();
+  const card = bot.sent.findLast((s) => s.method === "sendPhoto")!;
+  const cardId = bot.idOf(card);
+  const autoId = bot.idOf(bot.audio()[0]!);
+  const previewButton = card.reply_markup.inline_keyboard[0][0].callback_data;
+  await bot.press(previewButton, cardId);
+  await bot.settle();
+  assert.equal(bot.audio().length, 2);
+  const tappedId = bot.idOf(bot.audio()[1]!);
+  assert.ok(bot.deleted().includes(autoId));
+  assert.ok(!bot.deleted().includes(tappedId));
+
+  await bot.press("p:1", cardId);
+  await bot.settle();
+  assert.ok(bot.deleted().includes(tappedId));
+});
+
+test("auto preview: starting a new card takes the audio under the old one away", async () => {
+  const bot = autoPreviewBot(true);
+  await bot.say("Googoosh");
+  await bot.say("/suggest");
+  await bot.settle();
+  const firstAudio = bot.idOf(bot.audio()[0]!);
+  await bot.say("/suggest");
+  await bot.settle();
+  assert.ok(bot.deleted().includes(firstAudio));
+});
