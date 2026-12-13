@@ -514,6 +514,23 @@ export class RecommendationEngine {
     if (rating !== undefined) await this.#store.saveRating(userId, { ...rating, value: 3 });
   }
 
+  /**
+   * Takes an artist off the avoid list. Their 1 and 2 star ratings stop counting against them,
+   * since a low rating alone would keep them hidden. Returns the updated profile.
+   */
+  async unavoidArtist(userId: UserId, name: string): Promise<UserProfile> {
+    const profile = await this.#profile(userId);
+    const key = normalizeText(name);
+    const kept = profile.avoidArtists.filter((artist) => normalizeText(artist) !== key);
+    const updated = kept.length === profile.avoidArtists.length ? profile : await this.updateProfile(userId, { avoidArtists: kept });
+    for (const rating of await this.#store.listRatings(userId)) {
+      if (rating.value <= 2 && !rating.onlySong && normalizeText(rating.track.artist) === key) {
+        await this.#store.saveRating(userId, { ...rating, onlySong: true });
+      }
+    }
+    return updated;
+  }
+
   async deleteUser(userId: UserId): Promise<void> {
     await this.#store.deleteUser(userId);
   }
