@@ -1265,3 +1265,90 @@ test("with enough ratings, a card shows the bot's star guess, then how close it 
   assert.match(caption, /My guess: 5⭐ · you gave 4⭐ \(off by 1\)/);
   assert.match(caption, /Guesses within a star: 1\/1/);
 });
+
+function autoPreviewBot(autoPreview: boolean, limit?: { lookups: number }, delay = 0) {
+  const registry = new ProviderRegistry();
+  registry.register({
+    id: "previews",
+    artistTopTracks: async (artist) =>
+      [1, 2, 3].map((n) => ({ title: `${artist} song ${n}`, artist, tags: ["pop"], previewUrl: "https://prev.example/stale.mp3", externalIds: {} })),
+    previewUrl: async () => {
+      if (limit) limit.lookups++;
+      return "https://prev.example/fresh.mp3";
+    },
+  });
+  const sent: Record<string, any>[] = [];
+  const store = new InMemoryUserStore();
+  let messageId = 0;
+  const dispatch = createBot({
+    api: async (method, params = {}) => {
+      sent.push({ method, ...params });
+      return { message_id: ++messageId };
+    },
+    engine: new RecommendationEngine({ registry, store, random: () => 0 }),
+    store,
+    log: () => {},
+    autoPreview,
+    autoPreviewDelayMs: delay,
+  });
+  let id = 0;
+  const say = (text: string) => dispatch({ update_id: ++id, message: { message_id: id, from: { id: 7 }, chat: { id: 7, type: "private" }, text } });
+  const press = (data: string, message_id: number) =>
+    dispatch({ update_id: ++id, callback_query: { id: `cb${id}`, from: { id: 7 }, data, message: { message_id, chat: { id: 7, type: "private" } } } });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+  const audio = () => sent.filter((s) => s.method === "sendAudio");
+  // Every call that reaches the chat hands out the next message id, in order.
+  const idOf = (call: Record<string, any>) => sent.indexOf(call) + 1;
+  const deleted = () => sent.filter((s) => s.method === "deleteMessage").map((s) => s.message_id);
+  return { say, press, settle, audio, idOf, deleted, sent };
+}
+
+test("auto preview plays each song under its card, and takes it away when the card moves on or the song is rated", async () => {
+  const bot = autoPreviewBot(true);
+  await bot.say("Googoosh");
+  await bot.say("/suggest");
+  await bot.settle();
+  const card = bot.sent.findLast((s) => s.method === "sendPhoto")!;
+  const cardId = bot.idOf(card);
+  const first = bot.audio();
+  assert.equal(first.length, 1);
+  assert.equal(first[0]!.audio, "https://prev.example/fresh.mp3");
+  assert.equal(first[0]!.chat_id, 7);
+  assert.match(first[0]!.title, /Googoosh song/);
+  const firstId = bot.idOf(first[0]!);
+
+  // Moving on replaces it.
+  await bot.press("p:1", cardId);
+  await bot.settle();
+  assert.ok(bot.deleted().includes(firstId));
+  assert.equal(bot.audio().length, 2);
+  const secondId = bot.idOf(bot.audio()[1]!);
+
+  // Rating the last song takes its audio away and starts nothing new.
+  const songId = bot.sent.findLast((s) => s.method === "editMessageMedia")!.reply_markup.inline_keyboard[1][4].callback_data;
+  await bot.press(songId, cardId);
+  await bot.settle();
+  assert.ok(bot.deleted().includes(secondId));
+  assert.equal(bot.audio().length, 2);
+});
+
+test("auto preview is off unless asked for, and flipping quickly fetches only for the song the card rests on", async () => {
+  const off = autoPreviewBot(false);
+  await off.say("Googoosh");
+  await off.say("/suggest");
+  await off.settle();
+  assert.equal(off.audio().length, 0);
+
+  const counter = { lookups: 0 };
+  const bot = autoPreviewBot(true, counter, 60);
+  await bot.say("Googoosh");
+  await bot.say("/suggest");
+  const cardId = bot.idOf(bot.sent.findLast((s) => s.method === "sendPhoto")!);
+  // Flip away and back before the delay is up: nothing was fetched for the song passed over.
+  await bot.press("p:1", cardId);
+  await bot.press("p:0", cardId);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(counter.lookups, 1);
+  assert.equal(bot.audio().length, 1);
+  assert.match(bot.audio()[0]!.title, /song 1$/);
+});

@@ -58,6 +58,8 @@ const dispatch = createBot({
   engine: new RecommendationEngine({ registry, store }),
   store,
   fetch: quotaFetch(globalThis.fetch, deezerQuota, "deezer.com"),
+  // Off unless asked for: every card looked at costs the data source a preview lookup.
+  autoPreview: ["1", "true", "yes", "on"].includes(env("AUTO_PREVIEW")?.toLowerCase() ?? ""),
 });
 
 const secret = publicUrl
