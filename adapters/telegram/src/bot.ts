@@ -274,7 +274,7 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
   }
 
   /** With `cardId`, the new batch takes over that card instead of arriving as a new message. */
-  const menu = createMenu({ engine, send, edit, ensureProfile, langOf });
+  const menu = createMenu({ engine, send, edit, ensureProfile, langOf, avoid, importUser });
 
   /**
    * `release` lets this person's next updates run while the search goes on, so
@@ -593,6 +593,32 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     ]);
   }
 
+  async function avoid(chatId: number, user: TelegramUser, text: string): Promise<void> {
+    const t = TEXT[langOf(user)];
+    const names = parseNames(text);
+    if (names.length === 0) return void (await send(chatId, t.avoidUsage));
+    const profile = await ensureProfile(user);
+    await engine.updateProfile(profile.userId, { avoidArtists: addNames(profile.avoidArtists, names) });
+    await send(chatId, t.avoided, [[menuButton(langOf(user))]]);
+  }
+
+  async function importUser(chatId: number, user: TelegramUser, text: string): Promise<void> {
+    const lang = langOf(user);
+    const t = TEXT[lang];
+    const username = text.trim().split(/\s+/)[0] ?? "";
+    if (username === "") return void (await send(chatId, t.importUsage));
+    if (!allowLookup(user.id, 3)) return void (await send(chatId, t.tooFast));
+    const artists = await listenBrainzArtists(username, doFetch);
+    if (artists.length === 0) return void (await send(chatId, t.importFailed));
+    const profile = await ensureProfile(user);
+    await engine.updateProfile(profile.userId, { favoriteArtists: addNames(profile.favoriteArtists, artists) });
+    await send(chatId, `${t.imported} ${new Set(artists.map(normalizeText)).size}`, [
+      [{ text: t.suggestButton, callback_data: "go" }],
+      [{ text: t.calibrateButton, callback_data: "cal" }],
+      [menuButton(lang)],
+    ]);
+  }
+
   async function onMessage(message: Message, user: TelegramUser, text: string, release: () => void): Promise<void> {
     const chatId = message.chat.id;
     const lang = langOf(user);
@@ -637,36 +663,20 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     } else if (command === "suggest") {
       await suggest(chatId, user, release, argument.slice(0, MAX_NAME_LENGTH));
     } else if (command === "avoid") {
-      const names = parseNames(argument);
-      if (names.length === 0) return void (await send(chatId, t.avoidUsage));
-      const profile = await ensureProfile(user);
-      await engine.updateProfile(profile.userId, { avoidArtists: addNames(profile.avoidArtists, names) });
-      await send(chatId, t.avoided);
+      await avoid(chatId, user, argument);
     } else if (command === "country") {
       if (!/^[A-Za-z]{2}$/.test(argument)) return void (await send(chatId, t.countryUsage));
       const profile = await ensureProfile(user);
       await engine.updateProfile(profile.userId, { country: argument });
       await send(chatId, t.countrySaved);
     } else if (command === "import") {
-      const username = argument.split(/\s+/)[0] ?? "";
-      if (username === "") return void (await send(chatId, t.importUsage));
-      if (!allowLookup(user.id, 3)) return void (await send(chatId, t.tooFast));
-      const artists = await listenBrainzArtists(username, doFetch);
-      if (artists.length === 0) return void (await send(chatId, t.importFailed));
-      const profile = await ensureProfile(user);
-      const favoriteArtists = addNames(profile.favoriteArtists, artists);
-      await engine.updateProfile(profile.userId, { favoriteArtists });
-      await send(chatId, `${t.imported} ${new Set(artists.map(normalizeText)).size}`, [
-        [{ text: t.suggestButton, callback_data: "go" }],
-        [{ text: t.calibrateButton, callback_data: "cal" }],
-        [menuButton(lang)],
-      ]);
+      await importUser(chatId, user, argument);
     } else if (command === "delete") {
       const profile = await findProfile(user);
       if (profile) await engine.deleteUser(profile.userId);
       await send(chatId, t.deleted);
     } else {
-      await send(chatId, t.help);
+      await send(chatId, t.help, [[menuButton(lang)]]);
     }
   }
 
@@ -697,6 +707,13 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
       await answer();
       if (chatId === undefined || messageId === undefined) return;
       return suggest(chatId, query.from, release, "", query.message?.photo ? messageId : undefined, "blind");
+    }
+
+    const mood = /^md:(happy|sad|calm|energetic|romantic|focus)$/.exec(data)?.[1];
+    if (mood) {
+      await answer();
+      if (chatId === undefined) return;
+      return suggest(chatId, query.from, release, mood);
     }
 
     if (data === "cal") {

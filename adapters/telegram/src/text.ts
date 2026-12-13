@@ -5,7 +5,7 @@ export type Lang = "en" | "fa";
 const en = {
   welcome:
     "Hi! I suggest music you might like.\n\nSend me some artists you love, separated by commas.\nExample: Googoosh, Ebi, Coldplay",
-  help: "/menu - your artists, genres, regions and liked songs\n/suggest [mood] - get songs (mood: happy, sad, calm, energetic, romantic, focus, or any tag)\n/blind - rate songs before you see who sings them\n/battle - this or that: pick between songs to teach me your taste\n/avoid <artist> - never suggest an artist\n/country <code> - local charts, e.g. /country IR\n/delete - erase all your data\n\nSend artist names any time to add favorites, paste a song link or forward a song to seed from it, or /import <ListenBrainz username>. Rate songs with 1-5 so I learn your taste.",
+  help: "Everything is in /menu: suggestions, moods, taste games, your music and settings.\n\nYou can also send artist names at any time to add favorites, or paste a song link or forward a song to start from it. Rate songs 1-5 so I learn your taste.",
   saved: "Saved ✅",
   suggestButton: "🎵 Suggest songs",
   calibrateButton: "🎯 Quick taste check (5 songs)",
@@ -25,7 +25,7 @@ const en = {
   crowded: "Lots of people are asking for songs right now. Try again in a moment.",
   slowDown: "One preview at a time, please. Try again in a moment.",
   noPreview: "No preview available for that song right now.",
-  battleOver: "That match is over. Send /battle for a new one.",
+  battleOver: "That match is over. Start a new one from /menu.",
   calibrated: "Thanks, now I know you better.",
   didYouMean: "Did you mean one of these instead of",
   keepTyped: "Keep as typed",
@@ -49,7 +49,7 @@ const en = {
   countrySaved: "Country saved.",
   deleted: "All your data has been erased. Send /start to begin again.",
   rated: "Thanks!",
-  expired: "I no longer know that song. Send /suggest for new ones.",
+  expired: "I no longer know that song. Open /menu for new ones.",
   error: "Something went wrong. Please try again.",
   listen: "▶️ YouTube",
   yes: "Yes, fewer of those",
@@ -64,14 +64,14 @@ const en = {
   language: "The language",
   song: "Just this song",
   complaintSaved: "Thanks, I'll take that into account.",
-  askNote: "Tell me what's wrong in one message. Send /help to skip.",
+  askNote: "Tell me what's wrong in one message. Open /menu to skip.",
   noteSaved: "Thanks, noted.",
 };
 
 const fa: typeof en = {
   welcome:
     "سلام! من آهنگ‌هایی پیشنهاد می‌کنم که شاید دوست داشته باشی.\n\nچند خواننده‌ی محبوبت را با ویرگول بنویس.\nمثال: گوگوش، ابی، داریوش",
-  help: "/menu - خواننده‌ها، سبک‌ها، کشورها و آهنگ‌های محبوبت\n/suggest [حال‌وهوا] - پیشنهاد آهنگ (happy, sad, calm, energetic, romantic, focus)\n/blind - امتیاز بده، بعد ببین خواننده کیست\n/battle - این یا آن: بین آهنگ‌ها انتخاب کن تا سلیقه‌ات را بشناسم\n/avoid <خواننده> - دیگر پیشنهاد نده\n/country <کد> - آهنگ‌های محبوب کشور، مثل /country IR\n/delete - پاک کردن همه‌ی اطلاعاتت\n\nهر وقت خواستی اسم خواننده بفرست، لینک آهنگ بچسبان یا آهنگی فوروارد کن، یا /import <نام کاربری ListenBrainz>. با امتیاز ۱ تا ۵ سلیقه‌ات را یاد می‌گیرم.",
+  help: "همه چیز در /menu است: پیشنهاد آهنگ، حال‌وهوا، بازی‌های سلیقه، موسیقی تو و تنظیمات.\n\nهر وقت خواستی اسم خواننده بفرست، لینک آهنگ بچسبان یا آهنگی فوروارد کن. با امتیاز ۱ تا ۵ سلیقه‌ات را یاد می‌گیرم.",
   saved: "ذخیره شد ✅",
   suggestButton: "🎵 آهنگ پیشنهاد بده",
   calibrateButton: "🎯 سنجش سریع سلیقه (۵ آهنگ)",
@@ -91,7 +91,7 @@ const fa: typeof en = {
   crowded: "الان خیلی‌ها آهنگ می‌خواهند. کمی بعد دوباره امتحان کن.",
   slowDown: "هر بار فقط یک پیش‌نمایش. کمی بعد دوباره امتحان کن.",
   noPreview: "فعلاً پیش‌نمایشی برای این آهنگ در دسترس نیست.",
-  battleOver: "این دور تمام شده. برای دور جدید /battle را بفرست.",
+  battleOver: "این دور تمام شده. دور جدید را از /menu شروع کن.",
   calibrated: "ممنون، حالا بهتر می‌شناسمت.",
   didYouMean: "منظورت یکی از این‌ها بود به‌جای",
   keepTyped: "همان که نوشتم",
@@ -115,7 +115,7 @@ const fa: typeof en = {
   countrySaved: "کشور ذخیره شد.",
   deleted: "همه‌ی اطلاعاتت پاک شد. برای شروع دوباره /start را بفرست.",
   rated: "ممنون!",
-  expired: "این آهنگ را دیگر ندارم. دوباره /suggest را بفرست.",
+  expired: "این آهنگ را دیگر ندارم. از /menu دوباره بگیر.",
   error: "مشکلی پیش آمد. دوباره تلاش کن.",
   listen: "▶️ یوتیوب",
   yes: "بله، کمتر باشد",
@@ -130,7 +130,7 @@ const fa: typeof en = {
   language: "زبان",
   song: "فقط همین آهنگ",
   complaintSaved: "ممنون، در نظر می‌گیرم.",
-  askNote: "در یک پیام بنویس مشکل چیست. برای رد کردن /help را بفرست.",
+  askNote: "در یک پیام بنویس مشکل چیست. برای رد کردن /menu را باز کن.",
   noteSaved: "ممنون، یادداشت شد.",
 };
 

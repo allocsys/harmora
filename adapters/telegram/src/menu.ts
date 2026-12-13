@@ -1,4 +1,4 @@
-/** The "My taste" menu: one message, edited in place, to view, add and remove what the listener likes. */
+/** The bot's menu: one message, edited in place, with sub-menus for everything the listener can do. */
 import { createHash } from "node:crypto";
 import { normalizeText } from "@harmora/core";
 import type { Adventure, Popularity, RecommendationEngine, UserProfile } from "@harmora/core";
@@ -35,8 +35,24 @@ const DECADES = [1960, 1970, 1980, 1990, 2000, 2010, 2020];
 const PERSIAN_DIGITS = "۰۱۲۳۴۵۶۷۸۹";
 
 const en = {
-  button: "🎛 My taste",
-  home: "What should I build your suggestions on?",
+  button: "🎛 Menu",
+  home: "What would you like to do?",
+  byMood: "🎭 By mood",
+  moodHome: "What are you in the mood for?",
+  moods: "😊 Happy|😢 Sad|😌 Calm|⚡ Energetic|💕 Romantic|🎯 Focus",
+  play: "🎮 Rate & play",
+  playHome: "Teach me your taste.",
+  music: "🎶 My music",
+  musicHome: "What should I build your suggestions on?",
+  settings: "⚙️ Settings",
+  settingsHome: "Settings",
+  importButton: "📥 Import from ListenBrainz",
+  askImport: "Send your ListenBrainz username.",
+  askAvoid: "Send the artists you never want to hear, separated by commas.",
+  help: "❓ Help",
+  erase: "🗑 Delete my data",
+  eraseAsk: "Erase all your data? This can't be undone.",
+  eraseYes: "Yes, erase everything",
   artists: "🎤 Artists",
   genres: "🎼 Genres",
   regions: "🌍 Regions",
@@ -52,7 +68,7 @@ const en = {
   askArtist: "Send the artist names, separated by commas.",
   askSong: "Send the song as: Artist - Title",
   badSong: "Please send it as: Artist - Title",
-  home_: "‹ Menu",
+  home_: "‹ Back",
   steer: "🎚 Steering",
   steerHome: "Tune how I pick songs.",
   familiar: "🏠 Familiar",
@@ -87,8 +103,24 @@ const en = {
 };
 
 const fa: typeof en = {
-  button: "🎛 سلیقه‌ی من",
-  home: "پیشنهادها را بر چه اساسی بسازم؟",
+  button: "🎛 منو",
+  home: "چه کار کنیم؟",
+  byMood: "🎭 بر اساس حال‌وهوا",
+  moodHome: "حال‌وهوایت چیست؟",
+  moods: "😊 شاد|😢 غمگین|😌 آرام|⚡ پرانرژی|💕 عاشقانه|🎯 تمرکز",
+  play: "🎮 امتیاز و بازی",
+  playHome: "سلیقه‌ات را به من یاد بده.",
+  music: "🎶 موسیقی من",
+  musicHome: "پیشنهادها را بر چه اساسی بسازم؟",
+  settings: "⚙️ تنظیمات",
+  settingsHome: "تنظیمات",
+  importButton: "📥 وارد کردن از ListenBrainz",
+  askImport: "نام کاربری ListenBrainz را بفرست.",
+  askAvoid: "خواننده‌هایی که نمی‌خواهی بشنوی را با ویرگول بفرست.",
+  help: "❓ راهنما",
+  erase: "🗑 پاک کردن اطلاعاتم",
+  eraseAsk: "همه‌ی اطلاعاتت پاک شود؟ برگشت ندارد.",
+  eraseYes: "بله، همه را پاک کن",
   artists: "🎤 خواننده‌ها",
   genres: "🎼 سبک‌ها",
   regions: "🌍 کشورها",
@@ -104,7 +136,7 @@ const fa: typeof en = {
   askArtist: "نام خواننده‌ها را با ویرگول بفرست.",
   askSong: "آهنگ را این‌طور بفرست: خواننده - نام آهنگ",
   badSong: "لطفاً این‌طور بفرست: خواننده - نام آهنگ",
-  home_: "‹ منو",
+  home_: "‹ برگشت",
   steer: "🎚 تنظیم پیشنهادها",
   steerHome: "نحوه انتخاب آهنگ‌ها را تنظیم کن.",
   familiar: "🏠 آشنا",
@@ -156,11 +188,17 @@ export interface MenuOptions {
   readonly edit: (method: string, chatId: number, messageId: number, content: Record<string, unknown>) => Promise<void>;
   readonly ensureProfile: (user: TelegramUser) => Promise<UserProfile>;
   readonly langOf: (user: TelegramUser) => Lang;
+  /** The two actions that typed answers share with the commands. */
+  readonly avoid: (chatId: number, user: TelegramUser, text: string) => Promise<void>;
+  readonly importUser: (chatId: number, user: TelegramUser, text: string) => Promise<void>;
 }
 
-export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOptions) {
+/** In the order of the `moods` labels. */
+const MOODS = ["happy", "sad", "calm", "energetic", "romantic", "focus"];
+
+export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, importUser }: MenuOptions) {
   // What the next typed message is meant to add. In memory only.
-  const awaiting = new Map<number, "artist" | "song" | "age">();
+  const awaiting = new Map<number, "artist" | "song" | "age" | "avoid" | "import">();
 
   const back = (lang: Lang, data = "m:home"): Button => ({ text: TEXT[lang].home_, callback_data: data });
 
@@ -169,15 +207,58 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
     return {
       text: t.home,
       buttons: [
-        [{ text: t.artists, callback_data: "m:a:0" }, { text: t.genres, callback_data: "m:g" }],
-        [{ text: t.regions, callback_data: "m:r" }, { text: t.songs, callback_data: "m:s:0" }],
-        [{ text: t.avoided, callback_data: "m:v:0" }],
-        [{ text: t.learned, callback_data: "m:i" }],
-        [{ text: t.steer, callback_data: "m:t" }],
         [{ text: t.suggest, callback_data: "go" }],
-        [{ text: TEXTS[lang].calibrateButton, callback_data: "cal" }],
-        [{ text: TEXTS[lang].battleButton, callback_data: "battle" }],
-        [{ text: TEXTS[lang].blindButton, callback_data: "blind" }],
+        [{ text: t.byMood, callback_data: "m:md" }, { text: t.play, callback_data: "m:p" }],
+        [{ text: t.music, callback_data: "m:m" }, { text: t.settings, callback_data: "m:o" }],
+      ],
+    };
+  }
+
+  function moods(lang: Lang): Screen {
+    const t = TEXT[lang];
+    const buttons: Button[][] = [];
+    for (const [i, label] of t.moods.split("|").entries()) {
+      const button = { text: label, callback_data: `md:${MOODS[i]}` };
+      if (i % 2 === 0) buttons.push([button]);
+      else buttons.at(-1)!.push(button);
+    }
+    buttons.push([back(lang)]);
+    return { text: t.moodHome, buttons };
+  }
+
+  const play = (lang: Lang): Screen => ({
+    text: TEXT[lang].playHome,
+    buttons: [
+      [{ text: TEXTS[lang].calibrateButton, callback_data: "cal" }],
+      [{ text: TEXTS[lang].battleButton, callback_data: "battle" }],
+      [{ text: TEXTS[lang].blindButton, callback_data: "blind" }],
+      [back(lang)],
+    ],
+  });
+
+  function music(lang: Lang): Screen {
+    const t = TEXT[lang];
+    return {
+      text: t.musicHome,
+      buttons: [
+        [{ text: t.artists, callback_data: "m:a:0" }, { text: t.songs, callback_data: "m:s:0" }],
+        [{ text: t.genres, callback_data: "m:g" }, { text: t.avoided, callback_data: "m:v:0" }],
+        [{ text: t.importButton, callback_data: "m:imp" }],
+        [back(lang)],
+      ],
+    };
+  }
+
+  function settings(lang: Lang): Screen {
+    const t = TEXT[lang];
+    return {
+      text: t.settingsHome,
+      buttons: [
+        [{ text: t.steer, callback_data: "m:t" }, { text: t.regions, callback_data: "m:r" }],
+        [{ text: t.learned, callback_data: "m:i" }],
+        [{ text: t.help, callback_data: "m:h" }],
+        [{ text: t.erase, callback_data: "m:del" }],
+        [back(lang)],
       ],
     };
   }
@@ -191,6 +272,7 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
     wanted: number,
   ): Screen {
     const t = TEXT[lang];
+    const up = back(lang, "m:m");
     const pages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
     const page = Math.min(wanted, pages - 1);
     const buttons: Button[][] = items
@@ -200,9 +282,7 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
     if (page > 0) nav.push({ text: "‹", callback_data: `m:${kind}:${page - 1}` });
     if (page < pages - 1) nav.push({ text: "›", callback_data: `m:${kind}:${page + 1}` });
     if (nav.length > 0) buttons.push(nav);
-    buttons.push(
-      kind === "v" ? [back(lang)] : [{ text: t.add, callback_data: kind === "a" ? "m:aadd" : "m:sadd" }, back(lang)],
-    );
+    buttons.push([{ text: t.add, callback_data: `m:${kind}add` }, up]);
     return { text: items.length === 0 ? `${title}\n\n${t.empty}` : title, buttons };
   }
 
@@ -238,7 +318,7 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
     lang: Lang,
     title: string,
     options: readonly { label: string; on: boolean; data: string }[],
-    up = "m:home",
+    up = "m:m",
   ): Screen {
     const buttons: Button[][] = [];
     for (const [i, option] of options.entries()) {
@@ -280,6 +360,7 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
         on: chosen.includes(code),
         data: `m:rt:${code}`,
       })),
+      "m:o",
     );
   }
 
@@ -297,7 +378,7 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
       [{ text: profile.age === undefined ? t.age : `${t.age}: ${profile.age}`, callback_data: "m:age" }],
     ];
     if (profile.age !== undefined) buttons.push([{ text: t.clearAge, callback_data: "m:agex" }]);
-    buttons.push([back(lang)]);
+    buttons.push([back(lang, "m:o")]);
     return { text: t.steerHome, buttons };
   }
 
@@ -329,7 +410,7 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
         [{ text: t.learnedArtists, callback_data: "m:ia" }],
         [{ text: t.learnedTags, callback_data: "m:it" }],
         [{ text: t.learnedDown, callback_data: "m:id" }],
-        [back(lang)],
+        [back(lang, "m:o")],
       ],
     };
   }
@@ -482,11 +563,39 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
         return regions(lang, await engine.updateProfile(profile.userId, changes as { regions: string[] }));
       }
       case "aadd":
-      case "sadd": {
-        const kind = action === "aadd" ? "artist" : "song";
+      case "sadd":
+      case "vadd":
+      case "imp": {
+        const t = TEXT[lang];
+        const [kind, ask] = (
+          {
+            aadd: ["artist", t.askArtist],
+            sadd: ["song", t.askSong],
+            vadd: ["avoid", t.askAvoid],
+            imp: ["import", t.askImport],
+          } as const
+        )[action];
         awaiting.set(user.id, kind);
-        return { text: kind === "artist" ? TEXT[lang].askArtist : TEXT[lang].askSong, buttons: [[back(lang)]] };
+        return { text: ask, buttons: [[back(lang, "m:m")]] };
       }
+      case "md":
+        return moods(lang);
+      case "p":
+        return play(lang);
+      case "m":
+        return music(lang);
+      case "o":
+        return settings(lang);
+      case "h":
+        return { text: TEXTS[lang].help, buttons: [[back(lang, "m:o")]] };
+      case "del":
+        return {
+          text: TEXT[lang].eraseAsk,
+          buttons: [[{ text: TEXT[lang].eraseYes, callback_data: "m:delyes" }], [back(lang, "m:o")]],
+        };
+      case "delyes":
+        await engine.deleteUser(profile.userId);
+        return { text: TEXTS[lang].deleted, buttons: [] };
       default:
         return home(lang);
     }
@@ -525,6 +634,11 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
         await send(chatId, view.text, view.buttons);
         return true;
       }
+      if (asked === "avoid" || asked === "import") {
+        awaiting.delete(user.id);
+        await (asked === "avoid" ? avoid : importUser)(chatId, user, text);
+        return true;
+      }
       if (asked !== "song") {
         awaiting.delete(user.id);
         return false;
@@ -532,7 +646,7 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
       const lang = langOf(user);
       const parts = /^(.+?)\s+[-–—]\s+(.+)$/.exec(text);
       if (!parts) {
-        await send(chatId, TEXT[lang].badSong, [[back(lang)]]);
+        await send(chatId, TEXT[lang].badSong, [[back(lang, "m:m")]]);
         return true;
       }
       awaiting.delete(user.id);

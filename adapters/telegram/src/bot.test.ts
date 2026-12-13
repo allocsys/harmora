@@ -218,11 +218,12 @@ test("the taste menu adds and removes artists, genres, regions and liked songs",
 
   await say("Googoosh, Ebi");
   await say("/menu");
+  await tap(/My music/);
   await tap(/Artists/);
   await tap(/Ebi/);
   assert.deepEqual((await profile())?.favoriteArtists, ["Googoosh"]);
 
-  await tap(/Menu/);
+  await tap(/‹ Back/);
   await tap(/Genres/);
   await tap(/^Rock$/);
   await tap(/^Jazz$/);
@@ -231,6 +232,7 @@ test("the taste menu adds and removes artists, genres, regions and liked songs",
 
   await say("/country de");
   await say("/menu");
+  await tap(/Settings/);
   await tap(/Regions/);
   await tap(/^Iran$/);
   await tap(/✅ Germany/);
@@ -238,6 +240,7 @@ test("the taste menu adds and removes artists, genres, regions and liked songs",
   assert.equal((await profile())?.country, undefined);
 
   await say("/menu");
+  await tap(/My music/);
   await tap(/Liked/);
   await tap(/Add/);
   await say("no separator");
@@ -249,6 +252,7 @@ test("the taste menu adds and removes artists, genres, regions and liked songs",
   await say("/suggest");
   await press(sent.at(-2)!.params.reply_markup.inline_keyboard[1][4].callback_data);
   await say("/menu");
+  await tap(/My music/);
   await tap(/Liked/);
   assert.ok(buttons().some((b) => b.text.startsWith("❌")), "a 5-star song counts as liked");
   await tap(/❌/);
@@ -262,15 +266,17 @@ test("the taste menu lists avoided artists and lets one be allowed again", async
 
   await say("Googoosh");
   await say("/menu");
+  await tap(/My music/);
   await tap(/Avoided/);
   assert.match(String(sent.at(-1)!.params.text), /Nothing here yet/);
 
   await say("/avoid Cousin");
   await say("/avoid Ebi");
   await say("/menu");
+  await tap(/My music/);
   await tap(/Avoided/);
   assert.ok(buttons().some((b) => b.text === "❌ Cousin"));
-  assert.ok(!buttons().some((b) => /Add/.test(b.text)), "avoided artists are added with /avoid");
+  assert.ok(buttons().some((b) => /Add/.test(b.text)));
   await tap(/Cousin/);
   assert.deepEqual((await profile())?.avoidArtists, ["Ebi"]);
   assert.ok(!buttons().some((b) => b.text === "❌ Cousin") && buttons().some((b) => b.text === "❌ Ebi"));
@@ -283,6 +289,7 @@ test("the steering menu sets adventure, popularity, explicit, strict language, l
 
   await say("Googoosh");
   await say("/menu");
+  await tap(/Settings/);
   await tap(/Steering/);
   await tap(/Adventurous/);
   assert.equal((await profile())?.adventure, "adventurous");
@@ -302,11 +309,11 @@ test("the steering menu sets adventure, popularity, explicit, strict language, l
   await tap(/Languages/);
   await tap(/^Persian$/);
   assert.deepEqual((await profile())?.languages, ["fa"]);
-  await tap(/Menu/);
+  await tap(/‹ Back/);
   await tap(/Decades/);
   await tap(/^1990s$/);
   assert.deepEqual((await profile())?.decades, [1990]);
-  await tap(/Menu/);
+  await tap(/‹ Back/);
 
   await tap(/Age/);
   await say("abc");
@@ -334,6 +341,7 @@ test("what I learned: pin, hide and reset from the menu, and a pinned genre can 
   await rate("b1", "Hated", ["noise"], 1);
 
   await say("/menu");
+  await tap(/Settings/);
   await tap(/What I learned/);
   await tap(/Artists you seem/);
   assert.ok(buttons().some((b) => b.text === "📌 Loved (+2.0)"));
@@ -341,7 +349,7 @@ test("what I learned: pin, hide and reset from the menu, and a pinned genre can 
   assert.deepEqual((await profile())?.favoriteArtists, ["Googoosh", "Loved"]);
   assert.ok(!buttons().some((b) => b.text.startsWith("📌")));
 
-  await tap(/Menu/);
+  await tap(/‹ Back/);
   await tap(/Styles you seem/);
   await tap(/🔇/);
   assert.deepEqual((await profile())?.mutedTags, ["dreamy"]);
@@ -350,13 +358,17 @@ test("what I learned: pin, hide and reset from the menu, and a pinned genre can 
   await tap(/📌 dreamy/);
   assert.deepEqual((await profile())?.genres, ["dreamy"]);
 
-  await tap(/Menu/);
-  await tap(/Menu/);
+  await tap(/‹ Back/);
+  await tap(/‹ Back/);
+  await tap(/‹ Back/);
+  await tap(/My music/);
   await tap(/Genres/);
   await tap(/✅ dreamy/);
   assert.deepEqual((await profile())?.genres, []);
 
-  await tap(/Menu/);
+  await tap(/‹ Back/);
+  await tap(/‹ Back/);
+  await tap(/Settings/);
   await tap(/What I learned/);
   await tap(/Pushed down/);
   await tap(/↩ Hated/);
@@ -1099,4 +1111,23 @@ test("a blind song gives nothing away until it is rated, once", async () => {
   assert.equal(sent.at(-1)!.params.text, "Already rated.");
   const userId = (await store.findUserByAccount("telegram", "7"))!;
   assert.deepEqual((await store.listRatings(userId)).map((r) => r.value), [4]);
+});
+
+test("the menu's sub-menus cover what the commands did", async () => {
+  const { sent, say, press, profile } = setup();
+  const data = () => sent.at(-1)!.params.reply_markup.inline_keyboard.flat().map((b: any) => b.callback_data);
+  await say("/menu");
+  assert.deepEqual(data(), ["go", "m:md", "m:p", "m:m", "m:o"]);
+  await press("m:p");
+  assert.deepEqual(data(), ["cal", "battle", "blind", "m:home"]);
+  await press("m:v:0");
+  assert.ok(data().includes("m:vadd") && data().includes("m:m"));
+  await press("m:vadd");
+  await say("Ebi");
+  assert.deepEqual((await profile())!.avoidArtists, ["Ebi"]);
+  await press("m:del");
+  assert.ok(data().includes("m:delyes"));
+  assert.ok(await profile());
+  await press("m:delyes");
+  assert.equal(await profile(), undefined);
 });
