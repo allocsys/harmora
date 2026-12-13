@@ -197,3 +197,47 @@ test("webhook server checks the secret and serves a health check", async (t) => 
   assert.deepEqual(got, [{ update_id: 2 }]);
   assert.equal((await fetch(`${base}/other`)).status, 404);
 });
+
+test("the taste menu adds and removes artists, genres, regions and liked songs", async () => {
+  const { sent, say, press, profile } = setup();
+  const buttons = () => sent.at(-1)!.params.reply_markup.inline_keyboard.flat() as { text: string; callback_data: string }[];
+  const tap = (label: RegExp) => press(buttons().find((b) => label.test(b.text))!.callback_data);
+
+  await say("Googoosh, Ebi");
+  await say("/menu");
+  await tap(/Artists/);
+  await tap(/Ebi/);
+  assert.deepEqual((await profile())?.favoriteArtists, ["Googoosh"]);
+
+  await tap(/Menu/);
+  await tap(/Genres/);
+  await tap(/^Rock$/);
+  await tap(/^Jazz$/);
+  await tap(/✅ Rock/);
+  assert.deepEqual((await profile())?.genres, ["jazz"]);
+
+  await say("/country de");
+  await say("/menu");
+  await tap(/Regions/);
+  await tap(/^Iran$/);
+  await tap(/✅ Germany/);
+  assert.deepEqual((await profile())?.regions, ["IR"]);
+  assert.equal((await profile())?.country, undefined);
+
+  await say("/menu");
+  await tap(/Liked/);
+  await tap(/Add/);
+  await say("no separator");
+  await say("Jay-Z - 99 Problems");
+  assert.deepEqual((await profile())?.favoriteTracks, [{ artist: "Jay-Z", title: "99 Problems" }]);
+  await tap(/99 Problems/);
+  assert.deepEqual((await profile())?.favoriteTracks, []);
+
+  await say("/suggest");
+  await press(sent.at(-2)!.params.reply_markup.inline_keyboard[1][4].callback_data);
+  await say("/menu");
+  await tap(/Liked/);
+  assert.ok(buttons().some((b) => b.text.startsWith("❌")), "a 5-star song counts as liked");
+  await tap(/❌/);
+  assert.ok(!buttons().some((b) => b.text.startsWith("❌")));
+});

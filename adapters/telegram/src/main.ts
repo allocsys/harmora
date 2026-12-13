@@ -81,6 +81,7 @@ async function retry(method: string, params: Record<string, unknown>): Promise<b
 void api("setMyCommands", {
   commands: [
     { command: "suggest", description: "Get songs (add a mood if you like)" },
+    { command: "menu", description: "My artists, genres, regions and liked songs" },
     { command: "help", description: "What I can do" },
     { command: "delete", description: "Erase my data" },
   ],

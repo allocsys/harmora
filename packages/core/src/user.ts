@@ -15,6 +15,10 @@ export interface ProfileInput {
   readonly sex?: string;
   /** ISO 3166-1 alpha-2, used for local charts. */
   readonly country?: string;
+  /** More countries whose local charts the listener wants, besides `country`. */
+  readonly regions?: readonly string[];
+  /** Genres the listener picked, as tags (e.g. "rock"). */
+  readonly genres?: readonly string[];
   /** ISO 639-1 codes of languages the listener likes. */
   readonly languages?: readonly string[];
   readonly favoriteArtists?: readonly string[];

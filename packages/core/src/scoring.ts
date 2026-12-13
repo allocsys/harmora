@@ -2,7 +2,7 @@ import { plainArtistKey } from "./aliases.ts";
 import type { ArtistKey } from "./aliases.ts";
 import { normalizeText } from "./normalize.ts";
 import type { RecommendationGroup, Track } from "./types.ts";
-import type { StoredRating, UserProfile } from "./user.ts";
+import type { ProfileInput, StoredRating, UserProfile } from "./user.ts";
 
 /** How strongly each listener signal and candidate source counts. */
 export const WEIGHTS = {
@@ -58,12 +58,18 @@ export function buildTaste(
 
   for (const artist of profile.favoriteArtists) add(artists, artist, 1, artistKey);
   for (const track of profile.favoriteTracks) add(artists, track.artist, 1, artistKey);
+  for (const genre of profile.genres ?? []) add(tags, genre, 1);
   for (const { track, value } of ratings) {
     const signal = (value - 3) / 2;
     add(artists, track.artist, signal, artistKey);
     for (const tag of track.tags) add(tags, tag, signal);
   }
   return { artists, artistKey, tags };
+}
+
+/** Every country the listener wants local music from. */
+export function regionsOf(profile: ProfileInput): string[] {
+  return [...new Set([...(profile.country !== undefined ? [profile.country] : []), ...(profile.regions ?? [])])];
 }
 
 const PERSO_ARABIC = /[؀-ۿ]/;
@@ -102,7 +108,7 @@ export function scoreTrack(
     score += WEIGHTS.tag * (total / track.tags.length);
   }
 
-  if (input.inLocalChart || (profile.country !== undefined && track.country === profile.country)) {
+  if (input.inLocalChart || (track.country !== undefined && regionsOf(profile).includes(track.country))) {
     score += WEIGHTS.country;
   }
   // Persian is often untagged, so the script of the text is a useful hint.

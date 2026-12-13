@@ -1,6 +1,7 @@
 import { UnknownSongError, normalizeText } from "@harmora/core";
 import type { ProxyComplaint, Recommendation, RecommendationEngine, UserId, UserProfile, UserStore, RatingValue } from "@harmora/core";
 import type { Button, CallbackQuery, Message, TelegramApi, TelegramUser, Update } from "./api.ts";
+import { createMenu, menuButton } from "./menu.ts";
 import { COMPLAINTS, TEXT, describeReason } from "./text.ts";
 import type { Lang } from "./text.ts";
 
@@ -151,11 +152,20 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
   }
 
   /** With `cardId`, the new batch takes over that card instead of arriving as a new message. */
+  const menu = createMenu({ engine, send, edit, ensureProfile, langOf });
+
   async function suggest(chatId: number, user: TelegramUser, mood: string, cardId?: number): Promise<void> {
     const lang = langOf(user);
     const profile = await findProfile(user);
-    if (!profile || (profile.favoriteArtists.length === 0 && mood === "" && profile.country === undefined)) {
-      await send(chatId, TEXT[lang].needArtists);
+    const nothingToGoOn =
+      profile &&
+      mood === "" &&
+      profile.country === undefined &&
+      [profile.favoriteArtists, profile.favoriteTracks, profile.genres ?? [], profile.regions ?? []].every(
+        (list) => list.length === 0,
+      );
+    if (!profile || nothingToGoOn) {
+      await send(chatId, TEXT[lang].needArtists, [[menuButton(lang)]]);
       return;
     }
     const previous = cardId === undefined ? undefined : decks.get(`${chatId}:${cardId}`);
@@ -216,19 +226,23 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
     // "/suggest@HarmoraBot calm" -> command "suggest", argument "calm"
     const match = /^\/(\w+)(?:@\w+)?\s*([\s\S]*)$/.exec(text);
     if (!match) {
+      if (await menu.typed(chatId, user, text)) return;
       const names = parseNames(text);
       if (names.length === 0) return;
       const profile = await ensureProfile(user);
       await engine.updateProfile(profile.userId, { favoriteArtists: addNames(profile.favoriteArtists, names) });
-      await send(chatId, t.saved, [[{ text: t.suggestButton, callback_data: "go" }]]);
+      await send(chatId, t.saved, [[{ text: t.suggestButton, callback_data: "go" }], [menuButton(lang)]]);
       return;
     }
 
     const command = match[1]?.toLowerCase();
     const argument = (match[2] ?? "").trim();
+    menu.forget(user);
     if (command === "start") {
       await ensureProfile(user);
-      await send(chatId, t.welcome);
+      await send(chatId, t.welcome, [[menuButton(lang)]]);
+    } else if (command === "menu") {
+      await menu.open(chatId, user);
     } else if (command === "suggest") {
       await suggest(chatId, user, argument.slice(0, MAX_NAME_LENGTH));
     } else if (command === "avoid") {
@@ -270,6 +284,12 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
         return showCard(chatId, messageId, deck);
       }
       return suggest(chatId, query.from, "", query.message?.photo ? messageId : undefined);
+    }
+
+    if (data.startsWith("m:")) {
+      await answer();
+      if (chatId !== undefined && messageId !== undefined) await menu.press(chatId, messageId, query.from, data);
+      return;
     }
 
     const complaint = /^c:([a-z-]+)$/.exec(data)?.[1];

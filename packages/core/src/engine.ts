@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { resolveArtistKeys } from "./aliases.ts";
 import { normalizeText, trackKey } from "./normalize.ts";
 import type { ProviderFailure, ProviderRegistry, TrackQueryResult } from "./provider.ts";
-import { buildTaste, scoreTrack } from "./scoring.ts";
+import { buildTaste, regionsOf, scoreTrack } from "./scoring.ts";
 import type { SourceKind, Taste } from "./scoring.ts";
 import type { RatingValue, RecommendationGroup, Track, TrackRef, UserId } from "./types.ts";
 import type { ProfileInput, ProxyComplaint, StoredRating, UserProfile, UserStore } from "./user.ts";
@@ -12,6 +12,8 @@ const MAX_SEED_TRACKS = 5;
 const MAX_SEED_ARTISTS = 3;
 const MAX_SIMILAR_ARTISTS = 6;
 const MAX_TAGS = 3;
+const MAX_GENRES = 5;
+const MAX_REGIONS = 4;
 const MAX_PER_ARTIST = 2;
 const MAX_COUNT = 50;
 const MAX_PROXY_ARTISTS = 8;
@@ -70,6 +72,11 @@ export interface ProxyFeedbackState {
   readonly average: number;
 }
 
+export interface LikedSong {
+  readonly songId: string;
+  readonly track: TrackRef;
+}
+
 export interface EngineOptions {
   readonly registry: ProviderRegistry;
   readonly store: UserStore;
@@ -113,17 +120,22 @@ function cleanList(values: readonly string[] | undefined): string[] {
   return (values ?? []).map((v) => v.trim()).filter((v) => v !== "");
 }
 
+function countryCode(value: string): string {
+  const code = value.trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(code)) throw new RangeError(`Expected an ISO 3166-1 alpha-2 country code, got "${value}"`);
+  return code;
+}
+
 /** Trims and validates user input into the stored shape. */
 function buildProfile(userId: UserId, input: ProfileInput): UserProfile {
-  const country = input.country?.trim().toUpperCase();
-  if (country !== undefined && !/^[A-Z]{2}$/.test(country)) {
-    throw new RangeError(`Expected an ISO 3166-1 alpha-2 country code, got "${input.country}"`);
-  }
+  const country = input.country === undefined ? undefined : countryCode(input.country);
   return {
     userId,
     ...(input.age !== undefined ? { age: input.age } : {}),
     ...(input.sex !== undefined ? { sex: input.sex } : {}),
     ...(country !== undefined ? { country } : {}),
+    regions: [...new Set((input.regions ?? []).map(countryCode))],
+    genres: [...new Set(cleanList(input.genres).map((g) => g.toLowerCase()))],
     languages: cleanList(input.languages).map((l) => l.toLowerCase()),
     favoriteArtists: cleanList(input.favoriteArtists),
     favoriteTracks: (input.favoriteTracks ?? []).filter((t) => t.title.trim() !== "" && t.artist.trim() !== ""),
@@ -332,6 +344,27 @@ export class RecommendationEngine {
     await this.updateProfile(userId, { proxyFeedback: { askedAt: Math.max(this.#now(), previous), complaints: [...complaints] } });
   }
 
+  /** Songs the listener likes: the ones they named, then those rated 4 or 5, newest first. */
+  async likedSongs(userId: UserId): Promise<readonly LikedSong[]> {
+    const profile = await this.#profile(userId);
+    const songs = new Map<string, LikedSong>();
+    for (const track of profile.favoriteTracks) songs.set(songId(track), { songId: songId(track), track });
+    const rated = (await this.#store.listRatings(userId)).filter((r) => r.value >= 4);
+    for (const r of [...rated].sort((a, b) => b.ratedAt - a.ratedAt)) {
+      if (!songs.has(r.songId)) songs.set(r.songId, { songId: r.songId, track: r.track });
+    }
+    return [...songs.values()];
+  }
+
+  /** Takes a song off the liked list. A 4 or 5 rating becomes neutral, so the song isn't suggested again. */
+  async unlikeSong(userId: UserId, id: string): Promise<void> {
+    const profile = await this.#profile(userId);
+    const kept = profile.favoriteTracks.filter((t) => songId(t) !== id);
+    if (kept.length !== profile.favoriteTracks.length) await this.updateProfile(userId, { favoriteTracks: kept });
+    const rating = (await this.#store.listRatings(userId)).find((r) => r.songId === id && r.value >= 4);
+    if (rating !== undefined) await this.#store.saveRating(userId, { ...rating, value: 3 });
+  }
+
   async deleteUser(userId: UserId): Promise<void> {
     await this.#store.deleteUser(userId);
   }
@@ -457,15 +490,16 @@ export class RecommendationEngine {
       failures.push(...infos.flatMap((i) => i.failures));
       tags = [...new Set(infos.flatMap((i) => i.info?.tags.slice(0, 2) ?? []))];
     }
-    for (const tag of tags.slice(0, MAX_TAGS)) fetch("tag", { kind: "tag", tag }, byTag(tag));
+    const picked = (profile.genres ?? []).slice(0, MAX_GENRES);
+    const learned = tags.filter((tag) => !picked.includes(tag)).slice(0, MAX_TAGS);
+    for (const tag of [...picked, ...learned]) fetch("tag", { kind: "tag", tag }, byTag(tag));
 
     const moodName = mood === undefined ? "" : normalizeText(mood);
     if (moodName !== "") {
       for (const tag of MOOD_TAGS[moodName] ?? [moodName]) fetch("mood", { kind: "mood", mood: moodName }, byTag(tag));
     }
 
-    const { country } = profile;
-    if (country !== undefined) {
+    for (const country of regionsOf(profile).slice(0, MAX_REGIONS)) {
       fetch("country-chart", { kind: "country-chart", country }, registry.queryTracks("chartsByCountry", country, PER_SOURCE_LIMIT));
     }
 
