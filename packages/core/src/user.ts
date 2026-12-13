@@ -1,4 +1,13 @@
-import type { RatingValue, Track, TrackRef, UserId } from "./types.ts";
+import type { RatingValue, RecommendationGroup, Track, TrackRef, UserId } from "./types.ts";
+
+/** What a listener can say is wrong with the suggestions that are new to them. */
+export type ProxyComplaint = "too-different" | "wrong-language" | "wrong-era" | "already-known" | "other";
+
+/** Kept by the engine: when the listener was last asked about proxy suggestions, and what they answered. */
+export interface ProxyFeedback {
+  readonly askedAt: number;
+  readonly complaints: readonly ProxyComplaint[];
+}
 
 /** What a listener tells us up front. Everything is optional: collect only what helps. */
 export interface ProfileInput {
@@ -11,6 +20,8 @@ export interface ProfileInput {
   readonly favoriteArtists?: readonly string[];
   readonly favoriteTracks?: readonly TrackRef[];
   readonly avoidArtists?: readonly string[];
+  /** Set through the engine's feedback methods, not by hand. */
+  readonly proxyFeedback?: ProxyFeedback;
 }
 
 export interface UserProfile extends ProfileInput {
@@ -25,6 +36,8 @@ export interface UserProfile extends ProfileInput {
 export interface StoredSong {
   readonly songId: string;
   readonly track: Track;
+  /** Why it was picked. Missing on songs saved before groups existed. */
+  readonly group?: RecommendationGroup;
 }
 
 export interface StoredRating extends StoredSong {

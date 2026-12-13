@@ -1,4 +1,4 @@
-export type { Artist, ArtistInfo, RatingValue, Track, TrackRef, UserId } from "./types.ts";
+export type { Artist, ArtistInfo, RatingValue, RecommendationGroup, Track, TrackRef, UserId } from "./types.ts";
 export type {
   ArtistInfoResult,
   Candidate,
@@ -22,6 +22,15 @@ export type {
   RecommendOptions,
   RecommendResult,
 } from "./engine.ts";
-export type { ProfileInput, StoredRating, StoredSong, UserProfile, UserStore } from "./user.ts";
+export type {
+  ProfileInput,
+  ProxyComplaint,
+  ProxyFeedback,
+  StoredRating,
+  StoredSong,
+  UserProfile,
+  UserStore,
+} from "./user.ts";
+export type { ProxyFeedbackState } from "./engine.ts";
 export { withCache } from "./cache.ts";
 export type { CacheOptions } from "./cache.ts";

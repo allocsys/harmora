@@ -50,7 +50,10 @@ test("recommends from every source with reasons, within the rules", async () => 
     [...kinds].sort(),
     ["country-chart", "favorite-artist", "mood", "similar-artist", "similar-track", "tag"],
   );
-  assert.deepEqual(songs.map((s) => s.score), songs.map((s) => s.score).sort((a, b) => b - a));
+  for (const group of ["favorite", "proxy", "wildcard"] as const) {
+    const scores = songs.filter((s) => s.group === group).map((s) => s.score);
+    assert.deepEqual(scores, [...scores].sort((a, b) => b - a), `${group} songs are best first`);
+  }
 });
 
 test("ratings remove the song and move its artist up or down", async () => {
@@ -156,4 +159,88 @@ test("one artist's Latin and Persian spellings count as the same artist", async 
   const p = await plain.createProfile({ avoidArtists: ["Googoosh"] });
   const unmerged = await plain.recommend(p.userId, { count: 10, mood: "pop" });
   assert.ok(unmerged.songs.some((s) => s.track.artist === "گوگوش"));
+});
+
+const catalog: Provider = {
+  id: "catalog",
+  artistTopTracks: async (artist) => [1, 2, 3].map((n) => t(artist, `${artist} ${n}`)),
+  similarArtists: async (artist) =>
+    ({
+      Fav: ["Solo", "Shared", "Echo"],
+      Other: ["Shared", "Other2"],
+    })[artist]?.map((name) => ({ name, tags: [], externalIds: {} })) ?? [],
+  tracksByTag: async (tag) => [t(`${tag} act`, `${tag} song 1`), t(`${tag} act`, `${tag} song 2`)],
+  chartsByCountry: async () => [t("Charter", "Chart Song")],
+};
+
+test("a batch mixes favorites, proxies and a wildcard, alternating, without repeating an artist back to back", async () => {
+  const { engine } = setup(catalog);
+  const { userId } = await engine.createProfile({ favoriteArtists: ["Fav", "Other"], country: "IR" });
+  const { songs } = await engine.recommend(userId, { count: 8, mood: "calm" });
+  assert.equal(songs.length, 8);
+
+  const groups = songs.map((s) => s.group);
+  assert.deepEqual(
+    ["favorite", "proxy", "wildcard"].map((g) => groups.filter((x) => x === g).length),
+    [4, 3, 1],
+  );
+  assert.ok(groups.every((g, i) => i === 0 || g !== groups[i - 1]), `groups alternate: ${groups.join(",")}`);
+  songs.forEach((s, i) => assert.ok(i === 0 || s.track.artist !== songs[i - 1]?.track.artist));
+
+  const proxy = songs.find((s) => s.group === "proxy");
+  assert.equal(proxy?.reasons.some((r) => r.kind === "similar-artist"), true, "proxies say whose taste they follow");
+  assert.ok(!songs.some((s) => s.group === "favorite" && !["Fav", "Other"].includes(s.track.artist)));
+});
+
+test("an artist that several liked artists point to is the better proxy", async () => {
+  const { engine } = setup(catalog);
+  const { userId } = await engine.createProfile({ favoriteArtists: ["Fav", "Other"] });
+  const { songs } = await engine.recommend(userId, { count: 20 });
+  const best = (artist: string) => Math.max(...songs.filter((s) => s.track.artist === artist).map((s) => s.score));
+  assert.ok(best("Shared") > best("Solo"), "liked by two seeds beats liked by one");
+});
+
+test("an artist the listener rated 1 star is not suggested again", async () => {
+  const { engine } = setup(catalog);
+  const { userId } = await engine.createProfile({ favoriteArtists: ["Fav"] });
+  const first = await engine.recommend(userId, { count: 20 });
+  const solo = first.songs.find((s) => s.track.artist === "Solo");
+  assert.ok(solo);
+  await engine.recordRating(userId, solo.songId, 1);
+  const second = await engine.recommend(userId, { count: 20 });
+  assert.ok(!second.songs.some((s) => s.track.artist === "Solo"));
+});
+
+test("low ratings of proxy songs make the engine ask, once, and answers are kept", async () => {
+  const { engine, store } = setup(catalog);
+  const { userId } = await engine.createProfile({ favoriteArtists: ["Fav", "Other"] });
+  assert.deepEqual(await engine.proxyFeedback(userId), { due: false, ratings: 0, average: 0 });
+
+  const { songs } = await engine.recommend(userId, { count: 20 });
+  const proxies = songs.filter((s) => s.group === "proxy");
+  assert.ok(proxies.length >= 6, "enough proxy songs to rate");
+  const stored = await store.getSong(userId, proxies[0]!.songId);
+  assert.equal(stored?.group, "proxy");
+
+  for (const song of proxies.slice(0, 5)) await engine.recordRating(userId, song.songId, 2);
+  assert.equal((await engine.proxyFeedback(userId)).due, false, "five ratings are not enough");
+  await engine.recordRating(userId, proxies[5]!.songId, 2);
+  const state = await engine.proxyFeedback(userId);
+  assert.equal(state.due, true);
+  assert.equal(state.ratings, 6);
+
+  await engine.answerProxyFeedback(userId); // the question was shown
+  assert.equal((await engine.proxyFeedback(userId)).due, false, "not asked again right away");
+  await engine.answerProxyFeedback(userId, "wrong-era");
+  assert.deepEqual((await store.getProfile(userId))?.proxyFeedback?.complaints, ["wrong-era"]);
+});
+
+test("happy proxy ratings never trigger the question", async () => {
+  const { engine } = setup(catalog);
+  const { userId } = await engine.createProfile({ favoriteArtists: ["Fav", "Other"] });
+  const { songs } = await engine.recommend(userId, { count: 20 });
+  for (const song of songs.filter((s) => s.group === "proxy").slice(0, 6)) await engine.recordRating(userId, song.songId, 5);
+  const state = await engine.proxyFeedback(userId);
+  assert.equal(state.due, false);
+  assert.equal(state.average, 5);
 });
