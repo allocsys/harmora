@@ -253,6 +253,28 @@ test("the taste menu adds and removes artists, genres, regions and liked songs",
   assert.ok(!buttons().some((b) => b.text.startsWith("❌")));
 });
 
+test("the taste menu lists avoided artists and lets one be allowed again", async () => {
+  const { sent, say, press, profile, texts } = setup();
+  const buttons = () => sent.at(-1)!.params.reply_markup.inline_keyboard.flat() as { text: string; callback_data: string }[];
+  const tap = (label: RegExp) => press(buttons().find((b) => label.test(b.text))!.callback_data);
+
+  await say("Googoosh");
+  await say("/menu");
+  await tap(/Avoided/);
+  assert.match(String(sent.at(-1)!.params.text), /Nothing here yet/);
+
+  await say("/avoid Cousin");
+  await say("/avoid Ebi");
+  await say("/menu");
+  await tap(/Avoided/);
+  assert.ok(buttons().some((b) => b.text === "❌ Cousin"));
+  assert.ok(!buttons().some((b) => /Add/.test(b.text)), "avoided artists are added with /avoid");
+  await tap(/Cousin/);
+  assert.deepEqual((await profile())?.avoidArtists, ["Ebi"]);
+  assert.ok(!buttons().some((b) => b.text === "❌ Cousin") && buttons().some((b) => b.text === "❌ Ebi"));
+  void texts;
+});
+
 test("retries when Telegram asks to wait, and never resends a message that may have arrived", async () => {
   const waits: number[] = [];
   let calls = 0;
