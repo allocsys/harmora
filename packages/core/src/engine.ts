@@ -6,7 +6,7 @@ import type { ProviderFailure, ProviderRegistry, TrackQueryResult } from "./prov
 import { buildTaste, regionsOf, scoreTrack } from "./scoring.ts";
 import type { SourceKind, Taste } from "./scoring.ts";
 import type { RatingValue, RecommendationGroup, Track, TrackRef, UserId } from "./types.ts";
-import type { Adventure, ProfileInput, ProxyAnswer, ProxyComplaint, ProxyQuestion, ProxyTrait, SongProblem, StoredRating, UserProfile, UserStore } from "./user.ts";
+import type { Adventure, Popularity, ProfileInput, ProxyAnswer, ProxyComplaint, ProxyQuestion, ProxyTrait, SongProblem, StoredRating, UserProfile, UserStore } from "./user.ts";
 
 const PER_SOURCE_LIMIT = 30;
 const MAX_SEED_TRACKS = 5;
@@ -166,6 +166,7 @@ function countryCode(value: string): string {
 }
 
 const ADVENTURES: readonly Adventure[] = ["familiar", "balanced", "adventurous"];
+const POPULARITIES: readonly Popularity[] = ["hits", "any", "obscure"];
 const PERSO_ARABIC = /[\u0600-\u06FF]/;
 
 function decadeStart(value: number): number {
@@ -202,6 +203,10 @@ function buildProfile(userId: UserId, input: ProfileInput): UserProfile {
       : {}),
     ...(input.decades !== undefined && input.decades.length > 0
       ? { decades: [...new Set(input.decades.map(decadeStart))].sort((a, b) => a - b) }
+      : {}),
+    ...(input.hideExplicit === true ? { hideExplicit: true } : {}),
+    ...(input.popularity !== undefined && input.popularity !== "any" && POPULARITIES.includes(input.popularity)
+      ? { popularity: input.popularity }
       : {}),
     ...(input.proxyFeedback !== undefined ? { proxyFeedback: input.proxyFeedback } : {}),
   };
@@ -331,6 +336,7 @@ export class RecommendationEngine {
       const liking = taste.artists.get(artist) ?? 0;
       if (known.has(id) || avoided.has(artist) || liking <= REJECTED_TASTE) continue;
       if (profile.strictLanguage && profile.languages.length > 0 && !languageAllowed(item.track, profile.languages)) continue;
+      if (profile.hideExplicit && item.track.explicit === true) continue;
       if (muted.size > 0 && item.track.tags.some((tag) => muted.has(normalizeText(tag)))) continue;
       const group: RecommendationGroup =
         liking > 0 ? "favorite" : item.sources.has("similar-artist") || item.sources.has("similar-track") ? "proxy" : "wildcard";
@@ -710,7 +716,26 @@ export class RecommendationEngine {
           const tags = [...new Set([...item.track.tags, ...track.tags])];
           const year = item.track.year ?? track.year;
           const artworkUrl = item.track.artworkUrl ?? track.artworkUrl;
-          item.track = { ...item.track, ...(year !== undefined ? { year } : {}), ...(artworkUrl !== undefined ? { artworkUrl } : {}), tags, externalIds: { ...track.externalIds, ...item.track.externalIds } };
+          // One provider calling a song explicit is enough; popularity keeps the best-known reading.
+          const explicit =
+            item.track.explicit === true || track.explicit === true
+              ? true
+              : (item.track.explicit ?? track.explicit);
+          const popularity =
+            item.track.popularity === undefined
+              ? track.popularity
+              : track.popularity === undefined
+                ? item.track.popularity
+                : Math.max(item.track.popularity, track.popularity);
+          item.track = {
+            ...item.track,
+            ...(year !== undefined ? { year } : {}),
+            ...(artworkUrl !== undefined ? { artworkUrl } : {}),
+            ...(explicit !== undefined ? { explicit } : {}),
+            ...(popularity !== undefined ? { popularity } : {}),
+            tags,
+            externalIds: { ...track.externalIds, ...item.track.externalIds },
+          };
         }
         item.sources.add(kind);
         item.reasons.set(JSON.stringify(reason), reason);

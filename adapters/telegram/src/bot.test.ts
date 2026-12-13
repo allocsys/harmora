@@ -274,7 +274,7 @@ test("the taste menu lists avoided artists and lets one be allowed again", async
   assert.ok(!buttons().some((b) => b.text === "❌ Cousin") && buttons().some((b) => b.text === "❌ Ebi"));
 });
 
-test("the steering menu sets adventure, strict language, languages, decades and age", async () => {
+test("the steering menu sets adventure, popularity, explicit, strict language, languages, decades and age", async () => {
   const { sent, say, press, profile } = setup();
   const buttons = () => sent.at(-1)!.params.reply_markup.inline_keyboard.flat() as { text: string; callback_data: string }[];
   const tap = (label: RegExp) => press(buttons().find((b) => label.test(b.text))!.callback_data);
@@ -287,6 +287,15 @@ test("the steering menu sets adventure, strict language, languages, decades and 
   assert.ok(buttons().some((b) => b.text.startsWith("✅") && /Adventurous/.test(b.text)));
   await tap(/^Only these languages$/);
   assert.equal((await profile())?.strictLanguage, true);
+  await tap(/Hidden gems/);
+  assert.equal((await profile())?.popularity, "obscure");
+  assert.ok(buttons().some((b) => b.text.startsWith("✅") && /Hidden gems/.test(b.text)));
+  await tap(/Any/);
+  assert.equal((await profile())?.popularity, undefined);
+  await tap(/^No explicit lyrics$/);
+  assert.equal((await profile())?.hideExplicit, true);
+  await tap(/No explicit lyrics/);
+  assert.equal((await profile())?.hideExplicit, undefined);
 
   await tap(/Languages/);
   await tap(/^Persian$/);

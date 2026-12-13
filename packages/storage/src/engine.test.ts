@@ -377,6 +377,41 @@ test("songs from the chosen decades rank higher", async () => {
   await assert.rejects(() => engine.createProfile({ decades: [1985] }), RangeError);
 });
 
+test("hideExplicit hides songs known to be explicit, and only those", async () => {
+  const provider: Provider = {
+    id: "explicit",
+    tracksByTag: async () => [
+      { ...t("Clean", "Clean Song"), explicit: false },
+      { ...t("Raw", "Raw Song"), explicit: true },
+      t("Unknown", "Mystery Song"),
+    ],
+  };
+  const { engine } = setup(provider);
+  const titles = async (hideExplicit: boolean) => {
+    const { userId } = await engine.createProfile({ hideExplicit });
+    return (await engine.recommend(userId, { count: 10, mood: "pop" })).songs.map((s) => s.track.title).sort();
+  };
+  assert.deepEqual(await titles(true), ["Clean Song", "Mystery Song"]);
+  assert.deepEqual(await titles(false), ["Clean Song", "Mystery Song", "Raw Song"]);
+});
+
+test("popularity steers between hits and hidden gems", async () => {
+  const provider: Provider = {
+    id: "fame",
+    chartsByCountry: async () => [
+      { ...t("Star", "Big Hit"), popularity: 0.95 },
+      { ...t("Nobody", "Deep Cut"), popularity: 0.02 },
+    ],
+  };
+  const { engine } = setup(provider);
+  const order = async (popularity?: "hits" | "any" | "obscure") => {
+    const { userId } = await engine.createProfile({ country: "ES", ...(popularity ? { popularity } : {}) });
+    return (await engine.recommend(userId, { count: 2 })).songs.map((s) => s.track.title);
+  };
+  assert.deepEqual(await order("hits"), ["Big Hit", "Deep Cut"]);
+  assert.deepEqual(await order("obscure"), ["Deep Cut", "Big Hit"]);
+});
+
 test("inferred taste lists what the ratings say, and each correction takes effect", async () => {
   const { engine, store } = setup(catalog);
   const { userId } = await engine.createProfile({ favoriteArtists: ["Fav"], genres: ["rock"] });

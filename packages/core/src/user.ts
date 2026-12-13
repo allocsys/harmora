@@ -39,6 +39,9 @@ export interface ProxyFeedback {
 /** How far suggestions may stray from what the listener already likes. */
 export type Adventure = "familiar" | "balanced" | "adventurous";
 
+/** Whether suggestions lean to well-known songs, obscure ones, or neither. */
+export type Popularity = "hits" | "any" | "obscure";
+
 /** What a listener tells us up front. Everything is optional: collect only what helps. */
 export interface ProfileInput {
   readonly age?: number | undefined;
@@ -62,6 +65,10 @@ export interface ProfileInput {
   readonly strictLanguage?: boolean;
   /** Decades the listener likes most, as their first year (1990 is the nineties). */
   readonly decades?: readonly number[];
+  /** Hide songs known to have explicit lyrics. */
+  readonly hideExplicit?: boolean;
+  /** Default `any`. */
+  readonly popularity?: Popularity;
   /** Set through the engine's feedback methods, not by hand. */
   readonly proxyFeedback?: ProxyFeedback;
 }
