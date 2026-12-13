@@ -1,9 +1,10 @@
 name: CI
 
+# Runs on pull requests only. main is updated by merging a PR whose checks
+# passed, so a second run on push would repeat the same work.
 on:
   pull_request:
-  push:
-    branches: [main]
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
@@ -40,7 +41,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - run: docker build -t harmora .
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: harmora
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
       # The container must start and answer its health check, with Postgres.
       - run: |
