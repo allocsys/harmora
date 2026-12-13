@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { UnknownSongError, normalizeText } from "@harmora/core";
-import type { ProxyLow, ProxyTrait, Recommendation, SongProblem, RecommendationEngine, UserProfile, UserStore, RatingValue } from "@harmora/core";
+import type { ProxyLow, ProxyTrait, RecommendOptions, Recommendation, SongProblem, RecommendationEngine, UserProfile, UserStore, RatingValue } from "@harmora/core";
 import type { Button, CallbackQuery, Message, TelegramApi, TelegramUser, Update } from "./api.ts";
 import { BATTLE_SONGS, asBattle, battleView, createBattle, playMatch } from "./battle.ts";
 import type { Battle } from "./battle.ts";
@@ -162,6 +162,8 @@ interface Deck {
   tally?: string;
   /** Songs marked as a guilty pleasure on this deck. */
   guilty?: Set<string>;
+  /** Songs marked as already known on this deck. */
+  known?: Set<string>;
   /** Whether the card is also asking what is wrong with the new artists. */
   asking?: Asking | undefined;
 }
@@ -204,6 +206,14 @@ function card(deck: Deck) {
     !hidden && !deck.calibrating
       ? [[{ text: deck.guilty?.has(song.songId) ? t.guiltyOff : t.guiltyOn, callback_data: `g:${song.songId}` }]]
       : [];
+  // Only new suggestions can be "known already" or worth following.
+  const followRow: Button[][] =
+    !deck.blind && !deck.calibrating && !deck.rediscover
+      ? [[
+          { text: deck.known?.has(song.songId) ? t.knownOn : t.knowIt, callback_data: `al:${song.songId}` },
+          { text: t.moreLike, callback_data: `ml:${song.songId}` },
+        ]]
+      : [];
   return {
     // Cover, names and reason would all give the artist away.
     photo: hidden || asked ? PLACEHOLDER_COVER : (track.artworkUrl ?? PLACEHOLDER_COVER),
@@ -242,7 +252,7 @@ function card(deck: Deck) {
               // A blind song would be named by it.
               ...(hidden ? [] : [{ text: t.lyrics, url: `https://www.google.com/search?q=${query}%20lyrics` }]),
             ],
-            ...(deck.calibrating ? [thumbs] : [stars, nav, ...guiltyRow]),
+            ...(deck.calibrating ? [thumbs] : [stars, nav, ...guiltyRow, ...followRow]),
           ],
     },
   };
@@ -493,7 +503,7 @@ export function createBot({
    * `release` lets this person's next updates run while the search goes on, so
    * ratings and paging don't wait for it. Only one search runs at a time.
    */
-  async function suggest(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number, kind: SearchKind = "batch", moodOnly = false): Promise<void> {
+  async function suggest(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number, kind: SearchKind = "batch", only: Pick<RecommendOptions, "moodOnly" | "like"> = {}): Promise<void> {
     const t = TEXT[langOf(user)];
     if (searching.has(user.id)) return void (await send(chatId, t.busy));
     // Everyone shares the sources' quotas: past a few searches at once, wait for one to end.
@@ -501,13 +511,13 @@ export function createBot({
     if (!allowSearch(user.id)) return void (await send(chatId, t.busy));
     searching.add(user.id);
     try {
-      await search(chatId, user, release, mood, cardId, kind, moodOnly);
+      await search(chatId, user, release, mood, cardId, kind, only);
     } finally {
       searching.delete(user.id);
     }
   }
 
-  async function search(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId: number | undefined, kind: SearchKind, moodOnly: boolean): Promise<void> {
+  async function search(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId: number | undefined, kind: SearchKind, only: Pick<RecommendOptions, "moodOnly" | "like">): Promise<void> {
     const lang = langOf(user);
     const calibrating = kind === "calibrate";
     // Taste checks and battles are how a brand-new listener can start, profile or not.
@@ -559,7 +569,8 @@ export function createBot({
               ...(exploring
                 ? { count: calibrating ? CALIBRATION_SONGS : BATTLE_SONGS, calibration: true }
                 : { count: kind === "blind" ? BLIND_CANDIDATES : SONGS_PER_REQUEST }),
-              ...(mood !== "" ? { mood, moodOnly } : {}),
+              ...(mood !== "" ? { mood } : {}),
+              ...only,
             });
     } catch (error) {
       // Put the card back so its buttons work again.
@@ -984,7 +995,7 @@ export function createBot({
     if (challenge) {
       await answer();
       if (chatId === undefined) return;
-      return suggest(chatId, query.from, release, challenge, undefined, "batch", true);
+      return suggest(chatId, query.from, release, challenge, undefined, "batch", { moodOnly: true });
     }
 
     if (data === "cal") {
@@ -1103,6 +1114,34 @@ export function createBot({
       await answer(on ? t.guiltyNoted : t.guiltyCleared);
       if (chatId !== undefined && messageId !== undefined) await showCard(chatId, messageId, deck);
       return;
+    }
+
+    const follow = /^(al|ml):([\w-]+)$/.exec(data);
+    if (follow) {
+      const owner = await store.findUserByAccount(PLATFORM, String(query.from.id));
+      const song = deck?.songs.find((s) => s.songId === follow[2]);
+      if (owner === undefined || !deck || !song || chatId === undefined || messageId === undefined) {
+        return void (await answer(t.expired));
+      }
+      if (follow[1] === "ml") {
+        await answer();
+        // A new card, so the rest of this batch stays where it is.
+        const { title, artist } = song.track;
+        return suggest(chatId, query.from, release, "", undefined, "batch", { like: { title, artist } });
+      }
+      const on = !deck.known?.has(song.songId);
+      try {
+        await engine.setKnown(owner, song.songId, on);
+      } catch (error) {
+        if (error instanceof UnknownSongError) return void (await answer(t.expired));
+        throw error;
+      }
+      deck.known ??= new Set();
+      if (on) deck.known.add(song.songId);
+      else deck.known.delete(song.songId);
+      await answer(on ? t.knownNoted : t.knownCleared);
+      if (on && deck.songs[deck.index] === song && deck.index < deck.songs.length - 1) deck.index++;
+      return showCard(chatId, messageId, deck);
     }
 
     const match = /^[rq]:([\w-]+):([1-5])$/.exec(data);

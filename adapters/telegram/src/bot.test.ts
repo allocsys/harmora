@@ -116,6 +116,22 @@ test("a card names the album, unless it is just the song's own title", async () 
   }
 });
 
+test("a card can mark a song as known, and deal more like it on a new card", async () => {
+  const { sent, say, press } = setup();
+  await say("Googoosh");
+  sent.length = 0;
+  await say("/suggest");
+  const card = sent.find((s) => s.method === "sendPhoto")!.params;
+  const [known, more] = card.reply_markup.inline_keyboard.at(-1);
+  sent.length = 0;
+  await press(known.callback_data);
+  assert.match(String(sent[0]!.params.text), /won't suggest it again/);
+  assert.match(sent.at(-1)!.params.media.caption, /\n2 \/ \d+/);
+  sent.length = 0;
+  await press(more.callback_data);
+  assert.ok(sent.some((s) => s.method === "sendPhoto"));
+});
+
 test("a cover Telegram cannot load is replaced by the placeholder", async () => {
   const covered: Provider = {
     ...provider,
@@ -178,7 +194,7 @@ test("low ratings on new artists ask once what is wrong and keep the answer", as
   assert.equal(open.find((b) => b.callback_data === "c:skip")!.style, undefined);
   await press("c:yes");
   assert.doesNotMatch(caption(), /You rated these new songs low/);
-  assert.equal(sent.at(-1)!.params.reply_markup.inline_keyboard.length, 4);
+  assert.equal(sent.at(-1)!.params.reply_markup.inline_keyboard.length, 5);
   await press("r:p4:1");
   assert.doesNotMatch(caption(), /You rated these new songs low/);
   assert.ok(!sent.some((s) => s.method === "sendMessage"));
