@@ -33,10 +33,15 @@ function setup() {
       update_id: ++id,
       message: { message_id: id, from: { id: 7, language_code: lang }, chat: { id: 7, type }, text },
     });
-  const press = (data: string) =>
+  const press = (data: string, photo = false) =>
     dispatch({
       update_id: ++id,
-      callback_query: { id: "cb", from: { id: 7 }, data, message: { message_id: 100, chat: { id: 7, type: "private" } } },
+      callback_query: {
+        id: "cb",
+        from: { id: 7 },
+        data,
+        message: { message_id: 100, chat: { id: 7, type: "private" }, ...(photo ? { photo: [{}] } : {}) },
+      },
     });
   const profile = async () => store.getProfile((await store.findUserByAccount("telegram", "7")) ?? "");
   const texts = () => sent.map((s) => String(s.params.text));
@@ -132,6 +137,20 @@ test("low ratings on new artists ask once what is wrong and keep the answer", as
   assert.ok(data.includes("c:wrong-era"));
   await press("c:wrong-era");
   assert.deepEqual((await profile())?.proxyFeedback?.complaints, ["wrong-era"]);
+});
+
+test("more songs on a card reuses that message", async () => {
+  const { sent, say, press } = setup();
+  await say("Googoosh");
+  await say("/suggest");
+  sent.length = 0;
+  await press("go", true);
+  const methods = sent.map((s) => s.method);
+  assert.deepEqual(methods.slice(0, 2), ["answerCallbackQuery", "editMessageCaption"]);
+  // Nothing new is posted, whether or not the fake provider has more songs.
+  assert.ok(!methods.some((m) => m.startsWith("send")), methods.join());
+  assert.match(sent.at(-1)!.method, /^editMessage(Media|Caption)$/);
+  assert.ok(sent.at(-1)!.params.reply_markup);
 });
 
 test("avoid, country and delete change the stored profile", async () => {

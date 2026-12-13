@@ -10,6 +10,8 @@ export interface Message {
   readonly from?: TelegramUser;
   readonly chat: { readonly id: number; readonly type: string };
   readonly text?: string;
+  /** Present on photo messages, such as song cards. */
+  readonly photo?: readonly unknown[];
 }
 
 export interface CallbackQuery {
