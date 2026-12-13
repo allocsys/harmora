@@ -461,6 +461,28 @@ test("album mode deals one card per album, with its other songs as mates", async
   await engine.recordRating(userId, songs[0]!.albumMates![0]!.songId, 5);
 });
 
+test("an artist deep-dive deals only that artist, best known first, skipping rated songs", async () => {
+  const provider: Provider = {
+    id: "dive",
+    artistTopTracks: async () => [
+      { ...t("Band", "Deep Cut"), popularity: 0.05 },
+      { ...t("Band", "Hit"), popularity: 0.9 },
+      { ...t("Band", "Unread") },
+      { ...t("Band", "Middle"), popularity: 0.4 },
+      { ...t("Guest", "Feature"), popularity: 0.99 },
+      { ...t("Band", "Rated"), popularity: 0.7 },
+    ],
+  };
+  const { engine } = setup(provider);
+  const { userId } = await engine.createProfile({ favoriteArtists: ["Other"] });
+  const first = await engine.recommend(userId, { count: 8, artist: "Band" });
+  const rated = first.songs.find((s) => s.track.title === "Rated")!;
+  await engine.recordRating(userId, rated.songId, 4);
+  const { songs } = await engine.recommend(userId, { count: 8, artist: "band" });
+  assert.deepEqual(songs.map((s) => s.track.title), ["Hit", "Middle", "Deep Cut", "Unread"]);
+  assert.equal(songs[0]!.reasons[0]!.kind, "artist-catalog");
+});
+
 test("songs from the chosen decades rank higher", async () => {
   const provider: Provider = {
     id: "years",

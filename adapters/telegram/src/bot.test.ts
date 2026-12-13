@@ -222,6 +222,42 @@ test("album mode shows an album card and a rating rates all its songs", async ()
   assert.equal((await store.listRatings(userId)).length, 3);
 });
 
+test("/artist deals one artist's songs to a brand-new listener, and a card can start it", async () => {
+  const sent: { method: string; params: Record<string, any> }[] = [];
+  const registry = new ProviderRegistry();
+  registry.register({
+    ...provider,
+    artistTopTracks: async (artist) => [
+      { title: "Quiet One", artist, tags: [], externalIds: {}, popularity: 0.1 },
+      { title: "Big One", artist, tags: [], externalIds: {}, popularity: 0.8 },
+    ],
+    similarArtists: async () => [],
+  });
+  const store = new InMemoryUserStore();
+  const dispatch = createBot({
+    api: async (method, params = {}) => {
+      sent.push({ method, params });
+      return { message_id: 100 };
+    },
+    engine: new RecommendationEngine({ registry, store, random: () => 0 }),
+    store,
+    log: () => {},
+  });
+  const from = { id: 7 };
+  const chat = { id: 7, type: "private" };
+  await dispatch({ update_id: 1, message: { message_id: 1, from, chat, text: "/artist" } });
+  assert.match(String(sent.at(-1)!.params.text), /\/artist Googoosh/);
+  sent.length = 0;
+  await dispatch({ update_id: 2, message: { message_id: 2, from, chat, text: "/artist Kaveh" } });
+  const card = sent.find((s) => s.method === "sendPhoto")!.params;
+  assert.match(card.caption, /Big One[\s\S]*Kaveh[\s\S]*Kaveh's catalog/);
+  const button = card.reply_markup.inline_keyboard.flat().find((b: any) => b.callback_data?.startsWith("ad:"));
+  assert.ok(button);
+  sent.length = 0;
+  await dispatch({ update_id: 3, callback_query: { id: "cb", from, data: button.callback_data, message: { message_id: 100, chat, photo: [{}] } } });
+  assert.match(sent.find((s) => s.method === "sendPhoto")!.params.caption, /Kaveh's catalog/);
+});
+
 test("a brand-new listener can explore a country's chart from the menu", async () => {
   const sent: { method: string; params: Record<string, any> }[] = [];
   const registry = new ProviderRegistry();
@@ -312,7 +348,7 @@ test("low ratings on new artists ask once what is wrong and keep the answer", as
   assert.equal(open.find((b) => b.callback_data === "c:skip")!.style, undefined);
   await press("c:yes");
   assert.doesNotMatch(caption(), /You rated these new songs low/);
-  assert.equal(sent.at(-1)!.params.reply_markup.inline_keyboard.length, 5);
+  assert.equal(sent.at(-1)!.params.reply_markup.inline_keyboard.length, 6);
   await press("r:p4:1");
   assert.doesNotMatch(caption(), /You rated these new songs low/);
   assert.ok(!sent.some((s) => s.method === "sendMessage"));

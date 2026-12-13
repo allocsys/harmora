@@ -71,7 +71,8 @@ export type RecommendationReason =
   | { readonly kind: "favorite-artist"; readonly artist: string }
   | { readonly kind: "tag"; readonly tag: string }
   | { readonly kind: "mood"; readonly mood: string }
-  | { readonly kind: "country-chart"; readonly country: string };
+  | { readonly kind: "country-chart"; readonly country: string }
+  | { readonly kind: "artist-catalog"; readonly artist: string };
 
 export interface Recommendation {
   /** Short, stable id to pass back to `recordRating`. */
@@ -105,6 +106,11 @@ export interface RecommendOptions {
    * `MAX_ALBUM_MATES` more from it in `albumMates`. Songs with no album, and singles, are left out.
    */
   readonly albums?: boolean;
+  /**
+   * Deals only this artist's songs, best known first and the deep cuts after, skipping songs
+   * already rated or marked known.
+   */
+  readonly artist?: string;
   /** Deals only songs close to this one: its similar tracks and similar artists. */
   readonly like?: TrackRef;
   readonly count: number;
@@ -189,6 +195,8 @@ const GEM_POPULARITY = 0.35;
 const EMERGING_POPULARITY = 0.15;
 /** How many more songs of an album are shown with its best one. */
 const MAX_ALBUM_MATES = 2;
+/** How many of one artist's songs a deep-dive looks at. */
+const DEEP_DIVE_DEPTH = 50;
 
 /** Songs rated this long ago count as ones to hear again. */
 const REDISCOVER_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
@@ -488,7 +496,7 @@ export class RecommendationEngine {
     );
     await this.#rememberAliases(userId, remembered, learned);
     const taste = buildTaste(profile, ratings, keyOf);
-    const { pool, proxySupport, failures: collectFailures } = await this.#collect(profile, ratings, taste, options.mood, calibration, options.like, options.chart);
+    const { pool, proxySupport, failures: collectFailures } = await this.#collect(profile, ratings, taste, options.mood, calibration, options.like, options.chart, options.artist);
     const failures = [...aliasFailures, ...collectFailures];
 
     const avoided = new Set(profile.avoidArtists.map(keyOf));
@@ -520,6 +528,7 @@ export class RecommendationEngine {
       const liking = taste.artists.get(artist) ?? 0;
       if (known.has(id) || knownWorks.has(workOf(item.track)) || avoided.has(artist) || liking <= REJECTED_TASTE) continue;
       if (options.moodOnly && !item.sources.has("mood")) continue;
+      if (options.artist !== undefined && artist !== keyOf(options.artist)) continue;
       if (options.emerging && !(item.track.popularity !== undefined && item.track.popularity < EMERGING_POPULARITY)) continue;
       const strict = profile.strictLanguage && profile.languages.length > 0 && options.chart === undefined;
       if (strict && !languageAllowed(item.track, profile.languages)) continue;
@@ -566,6 +575,14 @@ export class RecommendationEngine {
     }
     scored.splice(0, scored.length, ...versions.values());
     scored.sort((a, b) => b.score - a.score);
+    if (options.artist !== undefined) {
+      // The essentials first, then the deep cuts; a song with no popularity reading goes last.
+      const ordered = [...scored].sort((a, b) => (b.track.popularity ?? -1) - (a.track.popularity ?? -1) || b.score - a.score);
+      const songs = ordered.slice(0, count);
+      // No group: disliking one of these is not a complaint about new artists.
+      await this.#store.saveSongs(userId, songs.map(({ songId, track }) => ({ songId, track: withoutPreview(track) })));
+      return { songs, failures };
+    }
     if (options.albums) {
       // Best song first, so it stands for its album and the next ones become its mates.
       const albums = new Map<string, Recommendation[]>();
@@ -1149,6 +1166,7 @@ export class RecommendationEngine {
     calibration = false,
     like?: TrackRef,
     chart?: string,
+    artist?: string,
   ): Promise<{ pool: Map<string, Pooled>; proxySupport: Map<string, number>; failures: ProviderFailure[] }> {
     const registry = this.#registry;
     const pool = new Map<string, Pooled>();
@@ -1196,6 +1214,11 @@ export class RecommendationEngine {
         item.reasons.set(JSON.stringify(reason), reason);
       }
     };
+
+    if (artist !== undefined) {
+      add("favorite-artist", { kind: "artist-catalog", artist }, await registry.queryTracks("artistTopTracks", artist, DEEP_DIVE_DEPTH));
+      return { pool, proxySupport: new Map<string, number>(), failures };
+    }
 
     if (chart !== undefined) {
       const country = chart.toUpperCase();
