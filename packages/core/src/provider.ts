@@ -21,6 +21,8 @@ export interface Provider {
   search?(query: string, limit: number): Promise<readonly Track[]>;
   /** Artists whose name is like `query`, best match first. */
   searchArtists?(query: string, limit: number): Promise<readonly Artist[]>;
+  /** A fresh link to the track's short audio preview. Such links expire within minutes, so ask when it is needed. */
+  previewUrl?(track: Track): Promise<string | undefined>;
 }
 
 /** Capabilities that return tracks and can therefore be merged and deduped. */
@@ -234,6 +236,22 @@ export class ProviderRegistry {
     );
   }
 
+  /** A fresh preview link from the best provider that has one; a provider that fails is skipped. */
+  async queryPreview(track: Track): Promise<string | undefined> {
+    const entries = [...this.#entries.values()]
+      .filter((e) => typeof e.provider.previewUrl === "function")
+      .sort((a, b) => b.weight - a.weight);
+    for (const { provider } of entries) {
+      try {
+        const url = await provider.previewUrl?.(track);
+        if (url !== undefined) return url;
+      } catch {
+        // Try the next provider.
+      }
+    }
+    return undefined;
+  }
+
   /** Tags for a track from all providers, deduped, best providers first. */
   async queryTags(track: TrackRef): Promise<ListQueryResult<string>> {
     return this.#queryList((p) => p.tagsForTrack?.(track), normalizeText);
@@ -321,6 +339,7 @@ function mergeTracks(a: Track, b: Track): Track {
   const language = a.language ?? b.language;
   const year = a.year ?? b.year;
   const artworkUrl = a.artworkUrl ?? b.artworkUrl;
+  const previewUrl = a.previewUrl ?? b.previewUrl;
   return {
     title: a.title,
     artist: a.artist,
@@ -329,6 +348,7 @@ function mergeTracks(a: Track, b: Track): Track {
     ...(language !== undefined ? { language } : {}),
     ...(year !== undefined ? { year } : {}),
     ...(artworkUrl !== undefined ? { artworkUrl } : {}),
+    ...(previewUrl !== undefined ? { previewUrl } : {}),
     externalIds: { ...b.externalIds, ...a.externalIds },
   };
 }

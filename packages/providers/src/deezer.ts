@@ -58,6 +58,7 @@ function toTracks(body: unknown, tags: readonly string[] = []): Track[] {
     const artist = isRecord(raw.artist) ? str(raw.artist.name) : undefined;
     if (title === undefined || artist === undefined) return [];
     const artworkUrl = isRecord(raw.album) ? str(raw.album.cover_big) : undefined;
+    const previewUrl = str(raw.preview);
     const popularity =
       typeof raw.rank === "number" && raw.rank > 0 ? Math.min(raw.rank / MAX_RANK, 1) : undefined;
     return [
@@ -66,6 +67,7 @@ function toTracks(body: unknown, tags: readonly string[] = []): Track[] {
         artist,
         tags,
         ...(artworkUrl ? { artworkUrl } : {}),
+        ...(previewUrl ? { previewUrl } : {}),
         ...(typeof raw.explicit_lyrics === "boolean" ? { explicit: raw.explicit_lyrics } : {}),
         ...(popularity !== undefined ? { popularity } : {}),
         externalIds: ids(raw.id),
@@ -234,6 +236,13 @@ export function createDeezerProvider(options: DeezerOptions = {}): Provider {
         const name = str(raw.name);
         return name === undefined ? [] : [{ name, tags: [], externalIds: ids(raw.id) }];
       });
+    },
+
+    async previewUrl(track: Track) {
+      const id = track.externalIds.deezer;
+      if (id === undefined || !/^\d+$/.test(id)) return undefined;
+      const body = await call(`/track/${id}`);
+      return isRecord(body) ? str(body.preview) : undefined;
     },
 
     async search(query: string, limit: number) {

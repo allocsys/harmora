@@ -21,7 +21,8 @@ interface Entry {
   expiresAt: number;
 }
 
-const CAPABILITIES: Record<ProviderCapability, true> = {
+/** Preview links expire within minutes, so that capability is passed through, never cached. */
+const CAPABILITIES: Record<Exclude<ProviderCapability, "previewUrl">, true> = {
   similarTracks: true,
   similarArtists: true,
   artistTopTracks: true,
@@ -74,12 +75,13 @@ export function withCache(provider: Provider, options: CacheOptions = {}): Provi
   }
 
   const wrapped: Record<string, unknown> = { id: provider.id };
-  for (const name of Object.keys(CAPABILITIES) as ProviderCapability[]) {
+  for (const name of Object.keys(CAPABILITIES) as (keyof typeof CAPABILITIES)[]) {
     const method = provider[name] as ((...args: unknown[]) => Promise<unknown>) | undefined;
     if (method === undefined) continue;
     wrapped[name] = (...args: unknown[]) =>
       cached(JSON.stringify([name, ...args]), options.ttlByCapability?.[name] ?? ttlMs, async () => method.apply(provider, args));
   }
+  if (provider.previewUrl) wrapped.previewUrl = provider.previewUrl.bind(provider);
   return wrapped as unknown as Provider;
 }
 

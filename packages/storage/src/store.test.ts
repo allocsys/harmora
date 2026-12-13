@@ -54,6 +54,19 @@ test(`${kind}: remembers why a song was picked, and copes with songs saved witho
   assert.deepEqual((await store.listRatings("u1")).map((r) => r.group), ["proxy", undefined]);
 });
 
+test(`${kind}: session state round-trips, replaces and deletes`, async () => {
+  const store = await create();
+  await store.createUser(profile("u1"));
+  assert.equal(await store.getSession("u1", "battle"), undefined);
+  await store.saveSession("u1", "battle", { played: 1, queue: ["a", "b"] });
+  assert.deepEqual(await store.getSession("u1", "battle"), { played: 1, queue: ["a", "b"] });
+  await store.saveSession("u1", "battle", { played: 2, queue: [] });
+  assert.deepEqual(await store.getSession("u1", "battle"), { played: 2, queue: [] });
+  await store.deleteSession("u1", "battle");
+  assert.equal(await store.getSession("u1", "battle"), undefined);
+  await assert.rejects(() => store.saveSession("nobody", "battle", {}), /Unknown user/);
+});
+
 test(`${kind}: deleteUser removes everything about that user only`, async () => {
   const store = await create();
   for (const id of ["u1", "u2"]) {

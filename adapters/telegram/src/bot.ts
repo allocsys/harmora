@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { UnknownSongError, normalizeText } from "@harmora/core";
 import type { ProxyLow, ProxyTrait, Recommendation, SongProblem, RecommendationEngine, UserProfile, UserStore, RatingValue } from "@harmora/core";
 import type { Button, CallbackQuery, Message, TelegramApi, TelegramUser, Update } from "./api.ts";
-import { BATTLE_SONGS, battleView, createBattle, playMatch } from "./battle.ts";
+import { BATTLE_SONGS, asBattle, battleView, createBattle, playMatch } from "./battle.ts";
 import type { Battle } from "./battle.ts";
 import { createMenu, menuButton } from "./menu.ts";
 import { listenBrainzArtists, seedFromAudio, seedFromLink } from "./seed.ts";
@@ -19,6 +19,11 @@ const MAX_DECKS = 500;
 /** Searches one person may start per window: each costs many data-source requests. */
 const MAX_SEARCHES = 10;
 const SEARCH_WINDOW_MS = 60_000;
+/** Previews one person may ask for per window: each is a data-source request and a message in the chat. */
+const MAX_PREVIEWS = 10;
+const PREVIEW_WINDOW_MS = 60_000;
+/** A fresh link is reused this long, well inside its lifetime of minutes. */
+const PREVIEW_REUSE_MS = 60_000;
 const MAX_ARTISTS = 50;
 /** The same cap the menu uses for liked songs. */
 const MAX_SONGS = 100;
@@ -133,7 +138,12 @@ function card(deck: Deck) {
     parse_mode: "HTML",
     reply_markup: {
       inline_keyboard: [
-        [{ text: t.listen, url: `https://www.youtube.com/results?search_query=${query}` }],
+        [
+          // The preview link expires within minutes, so the tap fetches a fresh one.
+          track.previewUrl
+            ? { text: t.preview, callback_data: `v:${song.songId}` }
+            : { text: t.listen, url: `https://www.youtube.com/results?search_query=${query}` },
+        ],
         ...(deck.calibrating ? [thumbs] : [stars, nav]),
         ...(asked?.buttons ?? []),
       ],
@@ -153,6 +163,11 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
   /** People whose next typed message answers "what is wrong?". In memory only. */
   const awaitingNote = new Set<number>();
   const searches = new Map<number, number[]>();
+  /** People with a preview lookup under way, and when each asked recently. */
+  const previewing = new Set<number>();
+  const previewAsks = new Map<number, number[]>();
+  /** Fresh preview links by person and song, so repeated taps cost nothing. */
+  const freshPreviews = new Map<string, { at: number; url: string; title: string; artist: string }>();
   /** Running battles by message. In memory only. */
   const battles = new Map<string, Battle>();
   /** Artist names waiting for "did you mean?", by person and name. In memory only. */
@@ -252,7 +267,17 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
       return;
     }
     const previous = cardId === undefined ? undefined : decks.get(`${chatId}:${cardId}`);
-    const retry = { inline_keyboard: [[{ text: TEXT[lang].more, callback_data: "go" }]] };
+    const retry = {
+      inline_keyboard: [
+        [
+          kind === "battle"
+            ? { text: TEXT[lang].battleButton, callback_data: "battle" }
+            : kind === "calibrate"
+              ? { text: TEXT[lang].calibrateButton, callback_data: "cal" }
+              : { text: TEXT[lang].more, callback_data: "go" },
+        ],
+      ],
+    };
     let messageId = cardId;
     // Editing without a keyboard removes it, so the button can't be tapped twice while we search.
     if (messageId !== undefined) {
@@ -290,13 +315,41 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     if (songs.length === 0 || (kind === "battle" && !battle)) {
       const text = failures.length > 0 ? TEXT[lang].trouble : TEXT[lang].nothing;
       return void (await (cardId === undefined
-        ? edit("editMessageText", chatId, messageId, { text })
+        ? edit("editMessageText", chatId, messageId, { text, reply_markup: retry })
         : edit("editMessageCaption", chatId, messageId, { caption: text, reply_markup: retry })));
     }
     if (battle) {
+      // A battle is a photo card like the rest; the searching text goes away.
+      const view = battleView(battle);
+      let sent: { message_id: number };
+      try {
+        sent = (await withCover(view.photo ?? PLACEHOLDER_COVER, (cover) =>
+          api("sendPhoto", {
+            chat_id: chatId,
+            photo: cover,
+            caption: view.text,
+            reply_markup: { inline_keyboard: view.buttons },
+          }),
+        )) as { message_id: number };
+      } catch (error) {
+        // Don't leave "searching" hanging: put the retry button there instead.
+        log(`battle card: ${error instanceof Error ? error.message : String(error)}`);
+        const text = TEXT[lang].error;
+        await (cardId === undefined
+          ? edit("editMessageText", chatId, messageId, { text, reply_markup: retry })
+          : edit("editMessageCaption", chatId, messageId, { caption: text, reply_markup: retry })
+        ).catch(() => {});
+        return;
+      }
+      // One live battle per chat: tapping an older card just says it is over.
+      for (const key of [...battles.keys()]) if (key.startsWith(`${chatId}:`)) battles.delete(key);
       if (battles.size >= MAX_DECKS) battles.delete(battles.keys().next().value!);
-      battles.set(`${chatId}:${messageId}`, battle);
-      return showBattle(chatId, messageId, battle);
+      battles.set(`${chatId}:${sent.message_id}`, battle);
+      await store
+        .saveSession(profile.userId, "battle", { chatId, messageId: sent.message_id, battle })
+        .catch((error: unknown) => log(`battle session: ${error instanceof Error ? error.message : String(error)}`));
+      await api("deleteMessage", { chat_id: chatId, message_id: messageId }).catch(() => {});
+      return;
     }
     const deck: Deck = { songs, ratings: new Map(), lang, index: 0, ...(calibrating ? { calibrating } : {}) };
     if (cardId !== undefined) {
@@ -314,8 +367,13 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
   }
 
   async function showBattle(chatId: number, messageId: number, battle: Battle): Promise<void> {
-    const { text, buttons } = battleView(battle);
-    await edit("editMessageText", chatId, messageId, { text, reply_markup: { inline_keyboard: buttons } });
+    const view = battleView(battle);
+    await withCover(view.photo ?? PLACEHOLDER_COVER, (cover) =>
+      edit("editMessageMedia", chatId, messageId, {
+        media: { type: "photo", media: cover, caption: view.text },
+        reply_markup: { inline_keyboard: view.buttons },
+      }),
+    );
   }
 
   /**
@@ -327,24 +385,90 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     const chatId = query.message?.chat.id;
     const messageId = query.message?.message_id;
     const key = `${chatId}:${messageId}`;
-    const battle = battles.get(key);
     const userId = await store.findUserByAccount(PLATFORM, String(query.from.id));
-    // From before a restart, or a second tap on a match already decided.
-    if (!battle || battle.champion || battle.played !== match || userId === undefined || chatId === undefined || messageId === undefined) {
+    let battle = battles.get(key);
+    if (!battle && userId !== undefined) {
+      // After a restart the bracket comes back from session storage.
+      const saved = (await store.getSession(userId, "battle")) as
+        | { chatId?: unknown; messageId?: unknown; battle?: unknown }
+        | undefined;
+      if (saved && saved.chatId === chatId && saved.messageId === messageId) battle = asBattle(saved.battle);
+      if (battle) battles.set(key, battle);
+    }
+    // A tap from the previous match's card: its edit must have failed, or it is a second tap.
+    // Show where the bracket stands, without rating again.
+    const stale = battle !== undefined && match === battle.played - 1;
+    const live = battle !== undefined && match === battle.played && !battle.champion && !battle.over;
+    if (!battle || !(stale || live) || userId === undefined || chatId === undefined || messageId === undefined) {
       return void (await api("answerCallbackQuery", { callback_query_id: query.id, text: t.battleOver }));
     }
     await api("answerCallbackQuery", { callback_query_id: query.id });
+    if (stale) return showBattle(chatId, messageId, battle);
     if (choice === "stop") {
       battles.delete(key);
-      return edit("editMessageText", chatId, messageId, {
-        text: t.calibrated,
+      await store.deleteSession(userId, "battle");
+      return edit("editMessageCaption", chatId, messageId, {
+        caption: t.calibrated,
         reply_markup: { inline_keyboard: [[{ text: t.suggestButton, callback_data: "go" }]] },
       });
     }
     const winner = playMatch(battle, choice);
+    const finished = battle.champion !== undefined || battle.over === true;
+    // Saved before any network call that can fail, so the bracket is never lost.
+    if (!finished) await store.saveSession(userId, "battle", { chatId, messageId, battle });
     if (choice !== "neither") await engine.recordRating(userId, winner.songId, battle.champion ? 5 : 4);
     await showBattle(chatId, messageId, battle);
-    if (battle.champion) battles.delete(key);
+    if (finished) {
+      battles.delete(key);
+      await store.deleteSession(userId, "battle");
+    }
+  }
+
+  /** Sends a preview as audio in the chat, from a link fetched just now. */
+  async function onPreview(query: CallbackQuery, id: string, release: () => void): Promise<void> {
+    const t = TEXT[langOf(query.from)];
+    const chatId = query.message?.chat.id;
+    const userId = await store.findUserByAccount(PLATFORM, String(query.from.id));
+    const answer = (text?: string) => api("answerCallbackQuery", { callback_query_id: query.id, ...(text ? { text } : {}) });
+    if (chatId === undefined || userId === undefined) return void (await answer(t.expired));
+    // One lookup at a time and a few a minute, whatever the song: each one is a
+    // request to the data source, which everyone shares, and a message in the chat.
+    const now = Date.now();
+    const recent = (previewAsks.get(query.from.id) ?? []).filter((at) => now - at < PREVIEW_WINDOW_MS);
+    if (previewing.has(query.from.id) || recent.length >= MAX_PREVIEWS) return void (await answer(t.slowDown));
+    previewAsks.set(query.from.id, [...recent, now]);
+    previewing.add(query.from.id);
+    try {
+      // Looking the link up can take a moment; the person's other taps needn't wait.
+      release();
+      const key = `${userId}:${id}`;
+      let preview = freshPreviews.get(key);
+      if (preview === undefined || now - preview.at >= PREVIEW_REUSE_MS) {
+        freshPreviews.delete(key);
+        try {
+          const found = await engine.previewFor(userId, id);
+          preview = found && { ...found, at: Date.now() };
+        } catch (error) {
+          if (!(error instanceof UnknownSongError)) throw error;
+          return void (await answer(t.expired));
+        }
+        if (preview !== undefined) {
+          if (freshPreviews.size >= MAX_DECKS) freshPreviews.delete(freshPreviews.keys().next().value!);
+          freshPreviews.set(key, preview);
+        }
+      }
+      if (preview === undefined) return void (await answer(t.noPreview));
+      await answer();
+      try {
+        await api("sendAudio", { chat_id: chatId, audio: preview.url, title: preview.title, performer: preview.artist });
+      } catch (error) {
+        // If Telegram can't fetch it, the link itself still works for a few minutes.
+        log(`preview: ${error instanceof Error ? error.message : String(error)}`);
+        await send(chatId, `${preview.title} — ${preview.artist}\n${preview.url}`);
+      }
+    } finally {
+      previewing.delete(query.from.id);
+    }
   }
 
   /** Saves artists in the catalogue's spelling where it is sure, and asks about the rest. */
@@ -517,7 +641,7 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
       return suggest(chatId, query.from, release, "", query.message?.photo ? messageId : undefined, "calibrate");
     }
 
-    // A battle is a text message, so it never takes over a photo card.
+    // A battle always arrives as a new message; it never takes over an existing card.
     if (data === "battle") {
       await answer();
       if (chatId === undefined) return;
@@ -533,6 +657,9 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
       }
       return;
     }
+
+    const preview = /^v:([\w-]{1,32})$/.exec(data);
+    if (preview) return onPreview(query, preview[1]!, release);
 
     const tap = /^b:(\d):(a|b|neither|stop)$/.exec(data);
     if (tap) return onBattle(query, Number(tap[1]), tap[2] as "a" | "b" | "neither" | "stop");

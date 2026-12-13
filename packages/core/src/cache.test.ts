@@ -72,3 +72,11 @@ test("stored artist info is reused, including unknown artists, and survives a br
   await withStoredArtistInfo(provider, { get: broken, set: broken }).artistInfo!("Ebi");
   assert.equal(calls, 2);
 });
+
+test("preview links are never cached: they expire within minutes", async () => {
+  let n = 0;
+  const provider = withCache({ id: "p", previewUrl: async () => `https://prev.example/${++n}.mp3` }, { ttlMs: 1000 });
+  const track = { title: "a", artist: "b", tags: [], externalIds: {} };
+  assert.equal(await provider.previewUrl!(track), "https://prev.example/1.mp3");
+  assert.equal(await provider.previewUrl!(track), "https://prev.example/2.mp3");
+});

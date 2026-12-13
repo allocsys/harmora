@@ -118,6 +118,10 @@ export interface UserStore {
   listRatings(userId: UserId, filter?: RatingFilter): Promise<readonly StoredRating[]>;
   /** Removes the profile, songs, ratings and linked accounts. */
   deleteUser(userId: UserId): Promise<void>;
+  /** Small per-user session state (e.g. a running game), JSON-serializable. */
+  saveSession(userId: UserId, key: string, value: unknown): Promise<void>;
+  getSession(userId: UserId, key: string): Promise<unknown>;
+  deleteSession(userId: UserId, key: string): Promise<void>;
   /** Links a platform account (e.g. "telegram", "12345") to a user. */
   linkAccount(userId: UserId, platform: string, accountId: string): Promise<void>;
   findUserByAccount(platform: string, accountId: string): Promise<UserId | undefined>;

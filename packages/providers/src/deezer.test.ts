@@ -48,7 +48,7 @@ test("explicit lyrics and rank are kept, rank as popularity", async () => {
   const { provider } = make({
     "/search": {
       data: [
-        { ...song(1, "Raw", "Star"), explicit_lyrics: true, rank: 950_000 },
+        { ...song(1, "Raw", "Star"), explicit_lyrics: true, rank: 950_000, preview: "https://prev.example/raw.mp3" },
         { ...song(2, "Clean", "Nobody"), explicit_lyrics: false, rank: 12_000 },
         song(3, "Bare", "Unknown"),
       ],
@@ -56,11 +56,11 @@ test("explicit lyrics and rank are kept, rank as popularity", async () => {
   });
   const found = await provider.search?.("x", 5);
   assert.deepEqual(
-    found?.map((t) => [t.explicit, t.popularity]),
+    found?.map((t) => [t.explicit, t.popularity, t.previewUrl]),
     [
-      [true, 0.95],
-      [false, 0.012],
-      [undefined, undefined],
+      [true, 0.95, "https://prev.example/raw.mp3"],
+      [false, 0.012, undefined],
+      [undefined, undefined, undefined],
     ],
   );
 });
@@ -112,4 +112,17 @@ test("track tags come from the album's genres, and overlapping artist searches a
   assert.deepEqual(await deezer.tagsForTrack!({ artist: "Ebi", title: "x" }), ["pop"]);
   await Promise.all([deezer.artistTopTracks!("Ebi", 5), deezer.similarArtists!("Ebi", 5)]);
   assert.equal(paths.filter((p) => p === "/search/artist").length, 1);
+});
+
+test("previewUrl asks Deezer for the track again, so the link is fresh", async () => {
+  let n = 0;
+  const { provider, calls } = make({ "/track/42": () => ({ id: 42, preview: `https://prev.example/${++n}.mp3` }) });
+  const track = { title: "A", artist: "B", tags: [], externalIds: { deezer: "42" } };
+  assert.equal(await provider.previewUrl?.(track), "https://prev.example/1.mp3");
+  assert.equal(await provider.previewUrl?.(track), "https://prev.example/2.mp3");
+  assert.equal(calls.length, 2);
+  // Without a numeric Deezer id there is nothing to ask about.
+  assert.equal(await provider.previewUrl?.({ ...track, externalIds: {} }), undefined);
+  assert.equal(await provider.previewUrl?.({ ...track, externalIds: { deezer: "../x" } }), undefined);
+  assert.equal(calls.length, 2);
 });
