@@ -1033,3 +1033,63 @@ test("typed names are checked against the sources up to the lookup allowance, th
   await bot.say(names("e"));
   assert.equal(searches, perMessage * 3);
 });
+
+test("a blind song gives nothing away until it is rated, once", async () => {
+  const sent: { method: string; params: Record<string, any> }[] = [];
+  const registry = new ProviderRegistry();
+  registry.register({
+    ...provider,
+    artistTopTracks: async (artist) => [
+      {
+        title: "Secret title",
+        artist,
+        tags: [],
+        externalIds: {},
+        artworkUrl: "https://example.com/face.jpg",
+        previewUrl: "https://example.com/p.mp3",
+      },
+    ],
+    similarArtists: async () => [],
+    previewUrl: async () => "https://example.com/fresh.mp3",
+  });
+  const store = new InMemoryUserStore();
+  const dispatch = createBot({
+    api: async (method, params = {}) => {
+      sent.push({ method, params });
+      return { message_id: 100 };
+    },
+    engine: new RecommendationEngine({ registry, store, random: () => 0 }),
+    store,
+    log: () => {},
+  });
+  let id = 0;
+  const from = { id: 7 };
+  const chat = { id: 7, type: "private" };
+  const say = (text: string) => dispatch({ update_id: ++id, message: { message_id: id, from, chat, text } });
+  const press = (data: string) =>
+    dispatch({ update_id: ++id, callback_query: { id: "cb", from, data, message: { message_id: 100, chat } } });
+
+  await say("Googoosh");
+  sent.length = 0;
+  await say("/blind");
+  const card = sent.find((s) => s.method === "sendPhoto")!.params;
+  assert.doesNotMatch(JSON.stringify(card), /Googoosh|Secret title|face\.jpg|youtube/i);
+  const [[preview], stars] = card.reply_markup.inline_keyboard;
+
+  await press(preview.callback_data);
+  const audio = sent.find((s) => s.method === "sendAudio")!.params;
+  assert.equal(audio.title, "Mystery song");
+  assert.equal(audio.performer, "???");
+
+  sent.length = 0;
+  await press(stars[3].callback_data);
+  const revealed = sent.find((s) => s.method === "editMessageMedia")!.params;
+  assert.match(revealed.media.caption, /Secret title[\s\S]*Googoosh/);
+  assert.equal(revealed.media.media, "https://example.com/face.jpg");
+
+  sent.length = 0;
+  await press(stars[0].callback_data);
+  assert.equal(sent.at(-1)!.params.text, "Already rated.");
+  const userId = (await store.findUserByAccount("telegram", "7"))!;
+  assert.deepEqual((await store.listRatings(userId)).map((r) => r.value), [4]);
+});
