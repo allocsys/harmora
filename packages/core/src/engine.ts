@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { resolveArtistKeys } from "./aliases.ts";
 import { activeAnswers, sharedTrait, traitsOf } from "./feedback.ts";
-import { normalizeText, trackKey } from "./normalize.ts";
+import { isVersion, normalizeText, trackKey, workTitle } from "./normalize.ts";
 import type { ProviderFailure, ProviderRegistry, TrackQueryResult } from "./provider.ts";
 import { buildTaste, regionsOf, scoreTrack } from "./scoring.ts";
 import type { SourceKind, Taste } from "./scoring.ts";
@@ -412,6 +412,9 @@ export class RecommendationEngine {
 
     const avoided = new Set(profile.avoidArtists.map(keyOf));
     const known = new Set([...ratings.map((r) => r.songId), ...profile.favoriteTracks.map(songId)]);
+    // A remix, live take or remaster of a song already rated or named is that song again.
+    const workOf = (track: TrackRef) => `${keyOf(track.artist)}\u0000${workTitle(track.title)}`;
+    const knownWorks = new Set([...ratings.map((r) => workOf(r.track)), ...profile.favoriteTracks.map(workOf)]);
 
     const feedback = activeAnswers(profile.proxyFeedback?.answers ?? [], ratings);
     // Deezer songs often lack country and tags, so ask about the artists when an answer needs them.
@@ -427,7 +430,7 @@ export class RecommendationEngine {
       const id = songId(item.track);
       const artist = keyOf(item.track.artist);
       const liking = taste.artists.get(artist) ?? 0;
-      if (known.has(id) || avoided.has(artist) || liking <= REJECTED_TASTE) continue;
+      if (known.has(id) || knownWorks.has(workOf(item.track)) || avoided.has(artist) || liking <= REJECTED_TASTE) continue;
       if (profile.strictLanguage && profile.languages.length > 0 && !languageAllowed(item.track, profile.languages)) continue;
       if (profile.hideExplicit && item.track.explicit === true) continue;
       if (muted.size > 0 && item.track.tags.some((tag) => muted.has(normalizeText(tag)))) continue;
@@ -450,6 +453,18 @@ export class RecommendationEngine {
       );
       scored.push({ songId: id, track: item.track, group, score, reasons: [...item.reasons.values()] });
     }
+    // One version of each song: the plain title if there is one, else the best-scored version.
+    const versions = new Map<string, Recommendation>();
+    for (const song of scored) {
+      const work = workOf(song.track);
+      const other = versions.get(work);
+      const better =
+        other === undefined ||
+        (isVersion(other.track.title) && !isVersion(song.track.title)) ||
+        (isVersion(other.track.title) === isVersion(song.track.title) && song.score > other.score);
+      if (better) versions.set(work, song);
+    }
+    scored.splice(0, scored.length, ...versions.values());
     scored.sort((a, b) => b.score - a.score);
 
     // Fill each group's share first, then whatever is left over, best first.
