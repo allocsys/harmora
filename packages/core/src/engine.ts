@@ -315,6 +315,11 @@ function apart<T>(items: readonly T[], artistOf: (item: T) => string): T[] {
   return out;
 }
 
+/** Where each listener's learned artist spellings are kept, and how many. */
+const ALIAS_SESSION = "artist-aliases";
+const MAX_ALIAS_GROUPS = 300;
+const MAX_ALIAS_GROUP = 20;
+
 const GROUPS: readonly RecommendationGroup[] = ["favorite", "proxy", "wildcard"];
 
 /**
@@ -417,11 +422,13 @@ export class RecommendationEngine {
     }
     const profile = await this.#profile(userId);
     const ratings = await this.#store.listRatings(userId);
-    const { keyOf, failures: aliasFailures } = await resolveArtistKeys(
+    const remembered = await this.#rememberedAliases(userId);
+    const { keyOf, failures: aliasFailures, learned } = await resolveArtistKeys(
       this.#registry,
       this.#tasteArtists(profile, ratings),
-      { maxLookups: this.#maxAliasLookups, timeoutMs: this.#aliasTimeoutMs },
+      { maxLookups: this.#maxAliasLookups, timeoutMs: this.#aliasTimeoutMs, known: remembered },
     );
+    await this.#rememberAliases(userId, remembered, learned);
     const taste = buildTaste(profile, ratings, keyOf);
     const { pool, proxySupport, failures: collectFailures } = await this.#collect(profile, ratings, taste, options.mood, calibration);
     const failures = [...aliasFailures, ...collectFailures];
@@ -990,6 +997,34 @@ export class RecommendationEngine {
       ...profile.favoriteTracks.map((t) => t.artist),
       ...strongest.map((r) => r.track.artist),
     ];
+  }
+
+  /** Spelling groups learned in earlier batches, so the same artists aren't looked up every time. */
+  async #rememberedAliases(userId: UserId): Promise<string[][]> {
+    try {
+      const saved = await this.#store.getSession(userId, ALIAS_SESSION);
+      if (!Array.isArray(saved)) return [];
+      return saved
+        .filter((group): group is unknown[] => Array.isArray(group))
+        .map((group) => group.filter((name): name is string => typeof name === "string"));
+    } catch {
+      return [];
+    }
+  }
+
+  /** Keeps the groups learned this time with the earlier ones (newest kept when full). Never throws. */
+  async #rememberAliases(userId: UserId, before: readonly string[][], learned: readonly (readonly string[])[]): Promise<void> {
+    if (learned.length === 0) return;
+    try {
+      const have = new Set(before.map((group) => group.map(normalizeText).sort().join("\u0000")));
+      const fresh = learned
+        .map((group) => [...new Set(group.slice(0, MAX_ALIAS_GROUP))])
+        .filter((group) => !have.has(group.map(normalizeText).sort().join("\u0000")));
+      if (fresh.length === 0) return;
+      await this.#store.saveSession(userId, ALIAS_SESSION, [...before, ...fresh].slice(-MAX_ALIAS_GROUPS));
+    } catch {
+      // Remembering is an improvement, never a requirement.
+    }
   }
 
   async #profile(userId: UserId): Promise<UserProfile> {

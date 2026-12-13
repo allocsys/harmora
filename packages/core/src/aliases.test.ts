@@ -67,3 +67,17 @@ test("failures are reported, and a slow lookup is not waited for", async () => {
   assert.ok(Date.now() - started < 150, "did not wait for the slow lookup");
   assert.notEqual(keyOf("x"), keyOf("y"));
 });
+
+test("known groups merge spellings without a lookup, and new ones are reported as learned", async () => {
+  const asked: string[] = [];
+  const registry = registryWith(async (name) => {
+    asked.push(name);
+    return name === "Ebi" ? info("Ebi", ["ابی"]) : undefined;
+  });
+  const known = [["Googoosh", "گوگوش"]];
+  const { keyOf, learned } = await resolveArtistKeys(registry, ["Googoosh", "Ebi"], { ...opts, known });
+  assert.deepEqual(asked, ["Ebi"], "a covered artist is not looked up again");
+  assert.equal(keyOf("گوگوش"), keyOf("Googoosh"));
+  assert.equal(keyOf("ابی"), keyOf("Ebi"));
+  assert.deepEqual(learned, [["Ebi", "Ebi", "ابی"]]);
+});

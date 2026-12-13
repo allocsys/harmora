@@ -494,6 +494,27 @@ test("songs from a picked genre count as proxies, so they get a real share of th
   assert.ok(plain.songs.every((s) => s.group === "wildcard"), "a mood alone is still a wildcard");
 });
 
+test("learned artist spellings are remembered, so the next batch doesn't look them up again", async () => {
+  let lookups = 0;
+  const provider: Provider = {
+    id: "alias-memory",
+    artistInfo: async (name) => (lookups++, { name, aliases: ["گوگوش"], tags: [], externalIds: {} }),
+    artistTopTracks: async (artist) => [t(artist, `${artist} song`)],
+  };
+  const registry = new ProviderRegistry();
+  registry.register(provider);
+  const store = new InMemoryUserStore();
+  const engine = new RecommendationEngine({ registry, store });
+  const { userId } = await engine.createProfile({ favoriteArtists: ["Googoosh"], genres: ["pop"] });
+  await engine.recommend(userId, { count: 4 });
+  const first = lookups;
+  assert.ok(first > 0);
+  assert.deepEqual(await store.getSession(userId, "artist-aliases"), [["Googoosh", "گوگوش"]]);
+  await engine.recommend(userId, { count: 4 });
+  assert.equal(lookups, first, "no alias lookup for an artist already learned");
+  await engine.deleteUser(userId);
+});
+
 test("a typed alias is right as typed, and calibration works from nothing", async () => {
   const provider: Provider = {
     id: "alias",
