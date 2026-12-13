@@ -520,9 +520,9 @@ export function createBot({
   async function search(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId: number | undefined, kind: SearchKind, only: Pick<RecommendOptions, "moodOnly" | "like">): Promise<void> {
     const lang = langOf(user);
     const calibrating = kind === "calibrate";
-    // Taste checks and battles are how a brand-new listener can start, profile or not.
-    const exploring = kind === "calibrate" || kind === "battle";
-    const profile = exploring ? await ensureProfile(user) : await findProfile(user);
+    // Taste checks, battles and blind sets are how a brand-new listener can start, profile or not.
+    let exploring = kind === "calibrate" || kind === "battle";
+    const profile = exploring || kind === "blind" ? await ensureProfile(user) : await findProfile(user);
     const nothingToGoOn =
       profile &&
       !exploring &&
@@ -532,7 +532,9 @@ export function createBot({
       [profile.favoriteArtists, profile.favoriteTracks, profile.genres ?? [], profile.regions ?? []].every(
         (list) => list.length === 0,
       );
-    if (!profile || nothingToGoOn) {
+    // With nothing to go on, a blind set spreads across styles like a taste check.
+    if (nothingToGoOn && kind === "blind") exploring = true;
+    if (!profile || (nothingToGoOn && !exploring)) {
       await send(chatId, TEXT[lang].needArtists, [[menuButton(lang)]]);
       return;
     }
@@ -566,9 +568,15 @@ export function createBot({
         kind === "rediscover"
           ? { songs: await engine.rediscover(profile.userId, SONGS_PER_REQUEST), failures: [] }
           : await engine.recommend(profile.userId, {
-              ...(exploring
-                ? { count: calibrating ? CALIBRATION_SONGS : BATTLE_SONGS, calibration: true }
-                : { count: kind === "blind" ? BLIND_CANDIDATES : SONGS_PER_REQUEST }),
+              count:
+                kind === "blind"
+                  ? BLIND_CANDIDATES
+                  : calibrating
+                    ? CALIBRATION_SONGS
+                    : kind === "battle"
+                      ? BATTLE_SONGS
+                      : SONGS_PER_REQUEST,
+              ...(exploring ? { calibration: true } : {}),
               ...(mood !== "" ? { mood } : {}),
               ...only,
             });
