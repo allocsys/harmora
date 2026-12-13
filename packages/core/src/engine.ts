@@ -112,6 +112,23 @@ export interface ProxyFeedbackState {
   readonly trait?: ProxyTrait;
 }
 
+/** How wide a listener's taste is. See `tasteBreadth`. */
+export interface TasteBreadth {
+  /** 0 (one narrow groove) to 100 (everything). */
+  readonly score: number;
+  /** About how many styles their liked songs spread evenly over. */
+  readonly styles: number;
+  readonly artists: number;
+  /** The style most of their liked songs share, and the percent of them that have it. */
+  readonly top: { readonly name: string; readonly share: number };
+}
+
+/** Songs rated this long ago count as ones to hear again. */
+const REDISCOVER_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
+const MIN_BREADTH_SONGS = 5;
+/** Styles spread evenly over this many (or more) count as a fully wide taste. */
+const BREADTH_FULL_STYLES = 10;
+
 export interface LikedSong {
   readonly songId: string;
   readonly track: TrackRef;
@@ -647,6 +664,67 @@ export class RecommendationEngine {
       if (!songs.has(r.songId)) songs.set(r.songId, { songId: r.songId, track: r.track });
     }
     return [...songs.values()];
+  }
+
+  /**
+   * Songs rated 4 or 5 to hear again, one per artist, picked at random. Songs rated more than
+   * a week ago come first; the rest only fill in. No data source is asked: ratings keep the song.
+   */
+  async rediscover(userId: UserId, count: number): Promise<readonly Recommendation[]> {
+    await this.#profile(userId);
+    const liked = (await this.#store.listRatings(userId)).filter((r) => r.value >= 4);
+    const cutoff = this.#now() - REDISCOVER_AFTER_MS;
+    const shuffled = (list: readonly StoredRating[]) => {
+      const copy = [...list];
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(this.#random() * (i + 1));
+        [copy[i], copy[j]] = [copy[j]!, copy[i]!];
+      }
+      return copy;
+    };
+    const artists = new Set<string>();
+    const picked: Recommendation[] = [];
+    for (const r of [...shuffled(liked.filter((x) => x.ratedAt <= cutoff)), ...shuffled(liked.filter((x) => x.ratedAt > cutoff))]) {
+      if (picked.length >= count) break;
+      const key = normalizeText(r.track.artist);
+      if (artists.has(key)) continue;
+      artists.add(key);
+      picked.push({ songId: r.songId, track: withoutPreview(r.track), group: "favorite", score: 0, reasons: [] });
+    }
+    // Rating one of them again needs the song to be known.
+    await this.#store.saveSongs(userId, picked.map(({ songId, track }) => ({ songId, track })));
+    return picked;
+  }
+
+  /**
+   * How wide the listener's taste is, from the songs they rated 4 or 5: the spread of their
+   * styles (70%) and of their artists (30%), 0 for one narrow groove to 100 for everything.
+   * Undefined until there are enough liked songs with styles to say.
+   */
+  async tasteBreadth(userId: UserId): Promise<TasteBreadth | undefined> {
+    await this.#profile(userId);
+    const liked = (await this.#store.listRatings(userId)).filter((r) => r.value >= 4);
+    const tagged = liked.filter((r) => r.track.tags.length > 0);
+    if (tagged.length < MIN_BREADTH_SONGS) return undefined;
+    const tags = new Map<string, { name: string; songs: number }>();
+    for (const r of tagged) {
+      const seen = new Set<string>();
+      for (const name of r.track.tags) {
+        const key = normalizeText(name);
+        if (key === "" || seen.has(key)) continue;
+        seen.add(key);
+        const old = tags.get(key);
+        tags.set(key, { name: old?.name ?? name, songs: (old?.songs ?? 0) + 1 });
+      }
+    }
+    const mentions = [...tags.values()].reduce((sum, tag) => sum + tag.songs, 0);
+    if (mentions === 0) return undefined;
+    const entropy = -[...tags.values()].reduce((sum, { songs }) => sum + (songs / mentions) * Math.log(songs / mentions), 0);
+    const styles = Math.exp(entropy);
+    const artists = new Set(liked.map((r) => normalizeText(r.track.artist))).size;
+    const score = Math.round(100 * (0.7 * (Math.min(styles, BREADTH_FULL_STYLES) / BREADTH_FULL_STYLES) + 0.3 * (artists / liked.length)));
+    const top = [...tags.values()].sort((a, b) => b.songs - a.songs)[0]!;
+    return { score, styles: Math.round(styles), artists, top: { name: top.name, share: Math.round((100 * top.songs) / tagged.length) } };
   }
 
   /** Takes a song off the liked list. A 4 or 5 rating becomes neutral, so the song isn't suggested again. */

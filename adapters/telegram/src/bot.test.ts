@@ -71,6 +71,7 @@ test("onboards, saves favorites, suggests songs and records a rating", async () 
   assert.match(first.params.photo, /cover\.png$/);
   const [link, rating, nav] = first.params.reply_markup.inline_keyboard;
   assert.match(link[0].url, /^https:\/\/www\.youtube\.com\/results\?search_query=/);
+  assert.match(link[1].url, /^https:\/\/www\.google\.com\/search\?q=.+%20lyrics$/);
   assert.equal(rating.length, 5);
   assert.ok(Buffer.byteLength(rating[4].callback_data) <= 64);
   assert.equal(nav[0].callback_data, "p:1");
@@ -1136,4 +1137,39 @@ test("the menu's sub-menus cover what the commands did", async () => {
   assert.ok(await profile());
   await press("m:delyes");
   assert.equal(await profile(), undefined);
+});
+
+test("rediscover brings a liked song back as a card, and says so when none is liked yet", async () => {
+  const { sent, say, press, store, profile } = setup();
+  await say("Googoosh");
+  await press("redisc");
+  assert.match(String(sent.at(-1)!.params.text), /Rate a few songs 4 or 5/);
+
+  await say("/suggest");
+  const rating = sent.findLast((s) => s.method === "sendPhoto")!.params.reply_markup.inline_keyboard[1];
+  await press(rating[4].callback_data);
+  const userId = (await profile())!.userId;
+  assert.equal((await store.listRatings(userId))[0]?.value, 5);
+
+  sent.length = 0;
+  await press("redisc");
+  const card = sent.findLast((s) => s.method === "sendPhoto")!.params;
+  assert.match(card.caption, /Still a favorite\?/);
+  assert.match(card.reply_markup.inline_keyboard[0].at(-1).url, /%20lyrics$/);
+  // It is rated like any other card.
+  sent.length = 0;
+  await press(card.reply_markup.inline_keyboard[1][1].callback_data);
+  assert.equal((await store.listRatings(userId)).find((r) => r.value === 2)?.value, 2);
+});
+
+test("the bubble score screen asks for more liked songs first, and is reachable from What I learned", async () => {
+  const { sent, say, press } = setup();
+  await say("Googoosh");
+  await say("/menu");
+  await press("m:i");
+  const data = sent.at(-1)!.params.reply_markup.inline_keyboard.flat().map((b: any) => b.callback_data);
+  assert.ok(data.includes("m:bub"));
+  await press("m:bub");
+  assert.match(String(sent.at(-1)!.params.text), /Rate at least 5 songs/);
+  assert.deepEqual(sent.at(-1)!.params.reply_markup.inline_keyboard.flat().map((b: any) => b.callback_data), ["m:i"]);
 });
