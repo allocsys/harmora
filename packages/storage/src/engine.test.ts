@@ -726,6 +726,17 @@ test("rediscover brings back liked songs, one per artist, older ones first, with
   assert.ok(!again.some((s) => s.songId === songs[0]!.songId), "a song rated down is not brought back");
 });
 
+test("a rediscovered song with a Deezer id offers a preview, without storing a link", async () => {
+  const store = new InMemoryUserStore();
+  const engine = new RecommendationEngine({ registry: new ProviderRegistry(), store });
+  const { userId } = await engine.createProfile({});
+  const track = { title: "t", artist: "a", tags: [], externalIds: { deezer: "1" } };
+  await store.saveRating(userId, { songId: "s", track, value: 5, ratedAt: 0 });
+  const [song] = await engine.rediscover(userId, 1);
+  assert.ok(song!.track.previewUrl);
+  assert.equal((await store.getSong(userId, "s"))!.track.previewUrl, undefined);
+});
+
 test("rediscover has nothing to bring back before anything is liked", async () => {
   const { engine, store } = setup(fake);
   const userId = await likedWith(engine, store, [[t("Meh", "four"), 3, 0]]);

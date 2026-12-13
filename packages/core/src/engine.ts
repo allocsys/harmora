@@ -215,6 +215,9 @@ export class UnknownSongError extends Error {
 }
 
 /** Preview links expire within minutes, so they are never stored. */
+/** Stands in for a preview link that has not been fetched yet; `previewFor` gets the real one. */
+const PREVIEW_ON_TAP = "on-tap";
+
 function withoutPreview(track: Track): Track {
   const { previewUrl: _expired, ...rest } = track;
   return rest;
@@ -785,10 +788,12 @@ export class RecommendationEngine {
       const key = normalizeText(r.track.artist);
       if (artists.has(key)) continue;
       artists.add(key);
-      picked.push({ songId: r.songId, track: withoutPreview(r.track), group: "favorite", score: 0, reasons: [] });
+      // Saved tracks carry no link; a Deezer id means one can be fetched when asked for.
+      const track = r.track.externalIds.deezer === undefined ? r.track : { ...r.track, previewUrl: PREVIEW_ON_TAP };
+      picked.push({ songId: r.songId, track, group: "favorite", score: 0, reasons: [] });
     }
     // Rating one of them again needs the song to be known.
-    await this.#store.saveSongs(userId, picked.map(({ songId, track }) => ({ songId, track })));
+    await this.#store.saveSongs(userId, picked.map(({ songId, track }) => ({ songId, track: withoutPreview(track) })));
     return picked;
   }
 
