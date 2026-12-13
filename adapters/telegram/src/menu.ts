@@ -385,8 +385,8 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
         }
         awaiting.delete(user.id);
         const updated = await engine.updateProfile((await ensureProfile(user)).userId, { age });
-        const screen = steer(lang, updated);
-        await send(chatId, screen.text, screen.buttons);
+        const view = steer(lang, updated);
+        await send(chatId, view.text, view.buttons);
         return true;
       }
       if (asked !== "song") {
