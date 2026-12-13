@@ -127,6 +127,12 @@ interface Deck {
   readonly blind?: boolean;
   /** Songs the listener already liked, brought back. */
   readonly rediscover?: boolean;
+  /** The stars the bot expects each song to get, made before any of them is rated. */
+  guesses?: Map<string, number>;
+  /** Songs whose guess was already scored. */
+  scored?: Set<string>;
+  /** The running tally of how close the guesses were, once one was scored. */
+  tally?: string;
   /** Songs marked as a guilty pleasure on this deck. */
   guilty?: Set<string>;
   /** Whether the card is also asking what is wrong with the new artists. */
@@ -165,6 +171,7 @@ function card(deck: Deck) {
     ...(id === "down" ? { style: "danger" as const } : id === "up" ? { style: "success" as const } : {}),
   }));
   const asked = deck.asking ? question(deck.asking, lang) : undefined;
+  const guess = deck.calibrating ? undefined : deck.guesses?.get(song.songId);
   // Before or after rating; a blind song waits until it is revealed.
   const guiltyRow: Button[][] =
     !hidden && !deck.calibrating
@@ -181,6 +188,12 @@ function card(deck: Deck) {
       `${index + 1} / ${songs.length}` +
       (deck.calibrating ? `\n${t.calibrateHint}` : "") +
       (deck.rediscover ? `\n${t.rediscoverHint}` : "") +
+      (guess !== undefined && !hidden
+        ? rated === undefined
+          ? `\n${t.guess} ${guess}⭐`
+          : `\n${t.guess} ${guess}⭐ · ${t.guessOn} ${rated}⭐ (${guess === rated ? t.guessExact : `${t.guessOff} ${Math.abs(guess - rated)}`})` +
+            (deck.tally ? `\n${deck.tally}` : "")
+        : "") +
       (asked ? `\n\n${escapeHtml(asked.text)}` : ""),
     parse_mode: "HTML",
     reply_markup: {
@@ -437,6 +450,13 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
       return;
     }
     const deck: Deck = { songs, ratings: new Map(), lang, index: 0, ...(calibrating ? { calibrating } : {}), ...(kind === "blind" ? { blind: true } : {}), ...(kind === "rediscover" ? { rediscover: true } : {}) };
+    // Guessed now, before any rating of this batch changes the taste. Blind sets keep the guess hidden.
+    if (kind === "batch" && !calibrating) {
+      const guesses = await engine
+        .guessRatings(profile.userId, songs.map((s) => s.songId))
+        .catch((error: unknown) => (log(`guesses: ${error instanceof Error ? error.message : String(error)}`), undefined));
+      if (guesses && guesses.size > 0) deck.guesses = guesses;
+    }
     if (cardId !== undefined) {
       decks.set(`${chatId}:${cardId}`, deck);
       return showCard(chatId, cardId, deck);
@@ -888,6 +908,13 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     } catch (error) {
       if (error instanceof UnknownSongError) return void (await answer(t.expired));
       throw error;
+    }
+    // Only the first rating of a song scores the guess made before it.
+    const guess = deck?.guesses?.get(match[1]);
+    if (deck && guess !== undefined && !blind && !deck.scored?.has(match[1])) {
+      (deck.scored ??= new Set()).add(match[1]);
+      const stats = await engine.scoreGuess(userId, guess as RatingValue, value);
+      deck.tally = `${t.guessStats} ${stats.close}/${stats.total}`;
     }
     // A new rating replaces the old one, so the mark is set again.
     if (deck?.guilty?.has(match[1])) await engine.setGuilty(userId, match[1], true);

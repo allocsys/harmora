@@ -123,6 +123,19 @@ export interface TasteBreadth {
   readonly top: { readonly name: string; readonly share: number };
 }
 
+/** How close the bot's star guesses were. See `scoreGuess`. */
+export interface GuessStats {
+  readonly total: number;
+  /** Guesses that matched the rating exactly. */
+  readonly exact: number;
+  /** Guesses off by at most one star. */
+  readonly close: number;
+}
+
+/** Ratings needed before the bot guesses stars. */
+const MIN_GUESS_HISTORY = 8;
+const GUESS_SESSION = "guess-stats";
+
 /** Songs the listener likes, sorted three ways. See `collections`. */
 export interface Collections {
   /** Rated 4 or 5, suggested as songs by artists new to them. */
@@ -752,6 +765,47 @@ export class RecommendationEngine {
     const score = Math.round(100 * (0.7 * (Math.min(styles, BREADTH_FULL_STYLES) / BREADTH_FULL_STYLES) + 0.3 * (artists / liked.length)));
     const top = [...tags.values()].sort((a, b) => b.songs - a.songs)[0]!;
     return { score, styles: Math.round(styles), artists, top: { name: top.name, share: Math.round((100 * top.songs) / tagged.length) } };
+  }
+
+  /**
+   * The stars the bot expects each song to get, from what the listener rated before: their
+   * artist and style ratings. Songs it has nothing to go on for are left out, and so is
+   * everything while there are fewer than a handful of ratings.
+   */
+  async guessRatings(userId: UserId, ids: readonly string[]): Promise<Map<string, RatingValue>> {
+    const profile = await this.#profile(userId);
+    const ratings = await this.#store.listRatings(userId);
+    const guesses = new Map<string, RatingValue>();
+    if (ratings.length < MIN_GUESS_HISTORY) return guesses;
+    const taste = buildTaste(profile, ratings);
+    for (const id of ids) {
+      const song = await this.#store.getSong(userId, id);
+      if (song === undefined) continue;
+      const known = song.track.tags.map((tag) => taste.tags.get(normalizeText(tag))).filter((v): v is number => v !== undefined);
+      const artist = taste.artists.get(taste.artistKey(song.track.artist));
+      const parts: [number, number][] = [];
+      if (artist !== undefined) parts.push([0.6, Math.tanh(artist)]);
+      if (known.length > 0) parts.push([0.4, known.reduce((sum, v) => sum + Math.tanh(v), 0) / known.length]);
+      if (parts.length === 0) continue;
+      const weight = parts.reduce((sum, [w]) => sum + w, 0);
+      const mood = parts.reduce((sum, [w, v]) => sum + w * v, 0) / weight;
+      guesses.set(id, Math.min(5, Math.max(1, Math.round(3 + 2 * mood))) as RatingValue);
+    }
+    return guesses;
+  }
+
+  /** Adds one guess and the rating that followed to the listener's running tally, and returns it. */
+  async scoreGuess(userId: UserId, guess: RatingValue, value: RatingValue): Promise<GuessStats> {
+    await this.#profile(userId);
+    const old = (await this.#store.getSession(userId, GUESS_SESSION)) as Partial<GuessStats> | undefined;
+    const miss = Math.abs(guess - value);
+    const stats: GuessStats = {
+      total: (old?.total ?? 0) + 1,
+      exact: (old?.exact ?? 0) + (miss === 0 ? 1 : 0),
+      close: (old?.close ?? 0) + (miss <= 1 ? 1 : 0),
+    };
+    await this.#store.saveSession(userId, GUESS_SESSION, stats);
+    return stats;
   }
 
   /** Takes a song off the liked list. A 4 or 5 rating becomes neutral, so the song isn't suggested again. */

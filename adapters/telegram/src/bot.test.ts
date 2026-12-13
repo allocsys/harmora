@@ -1238,3 +1238,30 @@ test("a song can be marked as a guilty pleasure before or after rating, which on
   await press(button.callback_data!);
   assert.equal((await store.listRatings(userId))[0]?.guilty, true);
 });
+
+test("with enough ratings, a card shows the bot's star guess, then how close it was", async () => {
+  const { sent, say, press, store, profile } = setup();
+  await say("Googoosh");
+  const userId = (await profile())!.userId;
+  // Too early to guess: no line on the first card.
+  await say("/suggest");
+  assert.doesNotMatch(String(sent.findLast((s) => s.method === "sendPhoto")!.params.caption), /My guess/);
+
+  for (let n = 1; n <= 8; n++) {
+    const track = { artist: "Googoosh", title: `Old ${n}`, tags: [], externalIds: {} };
+    await store.saveSongs(userId, [{ songId: `old-${n}`, track }]);
+    await store.saveRating(userId, { songId: `old-${n}`, track, value: 5, ratedAt: n });
+  }
+  sent.length = 0;
+  await say("/suggest");
+  const card = sent.findLast((s) => s.method === "sendPhoto")!.params;
+  assert.match(String(card.caption), /My guess: 5⭐/);
+
+  sent.length = 0;
+  await press(card.reply_markup.inline_keyboard[1][3].callback_data);
+  // The rated song moves on; going back shows the comparison and the tally.
+  await press("p:0");
+  const caption = String(sent.at(-1)!.params.media.caption);
+  assert.match(caption, /My guess: 5⭐ · you gave 4⭐ \(off by 1\)/);
+  assert.match(caption, /Guesses within a star: 1\/1/);
+});

@@ -745,3 +745,33 @@ test("a guilty pleasure stays liked but does not train taste, and can be taken b
   assert.ok(((await taste()).artists.get("solo") ?? 0) > 0);
   assert.equal(await engine.setGuilty(userId, "nope", true), undefined);
 });
+
+test("star guesses come from earlier ratings, wait for enough of them, and are scored in a running tally", async () => {
+  const { engine, store } = setup();
+  const { userId } = await engine.createProfile({ favoriteArtists: [] });
+  const song = (artist: string, n: number) => ({ songId: `${artist}-${n}`, track: t(artist, `${artist} ${n}`) });
+  const rate = async (artist: string, n: number, value: 1 | 2 | 3 | 4 | 5) => {
+    const s = song(artist, n);
+    await store.saveSongs(userId, [s]);
+    await store.saveRating(userId, { ...s, value, ratedAt: n });
+  };
+  const fresh = [song("Loved", 99), song("Hated", 99), song("Stranger", 99)];
+  await store.saveSongs(userId, fresh);
+  const ids = fresh.map((s) => s.songId);
+
+  // Too few ratings: no guess at all.
+  for (let n = 1; n <= 3; n++) await rate("Loved", n, 5);
+  assert.equal((await engine.guessRatings(userId, ids)).size, 0);
+
+  for (let n = 1; n <= 3; n++) await rate("Hated", n, 1);
+  for (let n = 4; n <= 5; n++) await rate("Loved", n, 5);
+  const guesses = await engine.guessRatings(userId, ids);
+  assert.equal(guesses.get("Loved-99"), 5);
+  assert.equal(guesses.get("Hated-99"), 1);
+  // Nothing to go on for an unknown artist without styles.
+  assert.equal(guesses.has("Stranger-99"), false);
+
+  assert.deepEqual(await engine.scoreGuess(userId, 5, 5), { total: 1, exact: 1, close: 1 });
+  assert.deepEqual(await engine.scoreGuess(userId, 5, 4), { total: 2, exact: 1, close: 2 });
+  assert.deepEqual(await engine.scoreGuess(userId, 5, 2), { total: 3, exact: 1, close: 2 });
+});
