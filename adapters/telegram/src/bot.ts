@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { UnknownSongError, normalizeText } from "@harmora/core";
 import type { ProxyLow, ProxyTrait, Recommendation, SongProblem, RecommendationEngine, UserProfile, UserStore, RatingValue } from "@harmora/core";
 import type { Button, CallbackQuery, Message, TelegramApi, TelegramUser, Update } from "./api.ts";
+import { BATTLE_SONGS, battleView, createBattle, playMatch } from "./battle.ts";
+import type { Battle } from "./battle.ts";
 import { createMenu, menuButton } from "./menu.ts";
 import { listenBrainzArtists, seedFromAudio, seedFromLink } from "./seed.ts";
 import type { SeedTrack } from "./seed.ts";
@@ -81,6 +83,9 @@ function question({ lows, trait, picked }: Asking, lang: Lang): { text: string; 
   };
 }
 
+/** What a search is for: a batch of suggestions, a taste check, or a "this or that" battle. */
+type SearchKind = "batch" | "calibrate" | "battle";
+
 /** One batch of suggestions, browsed inside a single message. */
 interface Deck {
   readonly songs: readonly Recommendation[];
@@ -148,6 +153,8 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
   /** People whose next typed message answers "what is wrong?". In memory only. */
   const awaitingNote = new Set<number>();
   const searches = new Map<number, number[]>();
+  /** Running battles by message. In memory only. */
+  const battles = new Map<string, Battle>();
   /** Artist names waiting for "did you mean?", by person and name. In memory only. */
   const spellings = new Map<string, { typed: string; suggestions: readonly string[] }>();
 
@@ -211,7 +218,7 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
    * `release` lets this person's next updates run while the search goes on, so
    * ratings and paging don't wait for it. Only one search runs at a time.
    */
-  async function suggest(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number, calibrating = false): Promise<void> {
+  async function suggest(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number, kind: SearchKind = "batch"): Promise<void> {
     const now = Date.now();
     const recent = (searches.get(user.id) ?? []).filter((at) => now - at < SEARCH_WINDOW_MS);
     if (searching.has(user.id) || recent.length >= MAX_SEARCHES) {
@@ -220,19 +227,21 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     searching.add(user.id);
     searches.set(user.id, [...recent, now]);
     try {
-      await search(chatId, user, release, mood, cardId, calibrating);
+      await search(chatId, user, release, mood, cardId, kind);
     } finally {
       searching.delete(user.id);
     }
   }
 
-  async function search(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number, calibrating = false): Promise<void> {
+  async function search(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number, kind: SearchKind = "batch"): Promise<void> {
     const lang = langOf(user);
-    // A taste check is how a brand-new listener starts, profile or not.
-    const profile = calibrating ? await ensureProfile(user) : await findProfile(user);
+    const calibrating = kind === "calibrate";
+    // Taste checks and battles are how a brand-new listener can start, profile or not.
+    const exploring = kind !== "batch";
+    const profile = exploring ? await ensureProfile(user) : await findProfile(user);
     const nothingToGoOn =
       profile &&
-      !calibrating &&
+      !exploring &&
       mood === "" &&
       profile.country === undefined &&
       [profile.favoriteArtists, profile.favoriteTracks, profile.genres ?? [], profile.regions ?? []].every(
@@ -255,7 +264,9 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     let result;
     try {
       result = await engine.recommend(profile.userId, {
-        ...(calibrating ? { count: CALIBRATION_SONGS, calibration: true } : { count: SONGS_PER_REQUEST }),
+        ...(exploring
+          ? { count: calibrating ? CALIBRATION_SONGS : BATTLE_SONGS, calibration: true }
+          : { count: SONGS_PER_REQUEST }),
         ...(mood !== "" ? { mood } : {}),
       });
     } catch (error) {
@@ -275,11 +286,17 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
       const { error } = failure;
       log(`${failure.providerId}: ${error instanceof Error ? error.message : String(error)}`);
     }
-    if (songs.length === 0) {
+    const battle = kind === "battle" ? createBattle(songs, lang) : undefined;
+    if (songs.length === 0 || (kind === "battle" && !battle)) {
       const text = failures.length > 0 ? TEXT[lang].trouble : TEXT[lang].nothing;
       return void (await (cardId === undefined
         ? edit("editMessageText", chatId, messageId, { text })
         : edit("editMessageCaption", chatId, messageId, { caption: text, reply_markup: retry })));
+    }
+    if (battle) {
+      if (battles.size >= MAX_DECKS) battles.delete(battles.keys().next().value!);
+      battles.set(`${chatId}:${messageId}`, battle);
+      return showBattle(chatId, messageId, battle);
     }
     const deck: Deck = { songs, ratings: new Map(), lang, index: 0, ...(calibrating ? { calibrating } : {}) };
     if (cardId !== undefined) {
@@ -294,6 +311,40 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     if (decks.size >= MAX_DECKS) decks.delete(decks.keys().next().value!);
     decks.set(`${chatId}:${sent.message_id}`, deck);
     await api("deleteMessage", { chat_id: chatId, message_id: messageId }).catch(() => {});
+  }
+
+  async function showBattle(chatId: number, messageId: number, battle: Battle): Promise<void> {
+    const { text, buttons } = battleView(battle);
+    await edit("editMessageText", chatId, messageId, { text, reply_markup: { inline_keyboard: buttons } });
+  }
+
+  /**
+   * One tap in a battle. A pick counts as a like, and winning the final as a
+   * love. The song passed over isn't marked down: losing a match isn't disliking.
+   */
+  async function onBattle(query: CallbackQuery, match: number, choice: "a" | "b" | "neither" | "stop"): Promise<void> {
+    const t = TEXT[langOf(query.from)];
+    const chatId = query.message?.chat.id;
+    const messageId = query.message?.message_id;
+    const key = `${chatId}:${messageId}`;
+    const battle = battles.get(key);
+    const userId = await store.findUserByAccount(PLATFORM, String(query.from.id));
+    // From before a restart, or a second tap on a match already decided.
+    if (!battle || battle.champion || battle.played !== match || userId === undefined || chatId === undefined || messageId === undefined) {
+      return void (await api("answerCallbackQuery", { callback_query_id: query.id, text: t.battleOver }));
+    }
+    await api("answerCallbackQuery", { callback_query_id: query.id });
+    if (choice === "stop") {
+      battles.delete(key);
+      return edit("editMessageText", chatId, messageId, {
+        text: t.calibrated,
+        reply_markup: { inline_keyboard: [[{ text: t.suggestButton, callback_data: "go" }]] },
+      });
+    }
+    const winner = playMatch(battle, choice);
+    if (choice !== "neither") await engine.recordRating(userId, winner.songId, battle.champion ? 5 : 4);
+    await showBattle(chatId, messageId, battle);
+    if (battle.champion) battles.delete(key);
   }
 
   /** Saves artists in the catalogue's spelling where it is sure, and asks about the rest. */
@@ -311,6 +362,7 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     await send(chatId, t.saved, [
       [{ text: t.suggestButton, callback_data: "go" }],
       [{ text: t.calibrateButton, callback_data: "cal" }],
+      [{ text: t.battleButton, callback_data: "battle" }],
       [menuButton(lang)],
     ]);
     for (const [typed, { suggestions }] of matches) {
@@ -400,6 +452,8 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
       await send(chatId, t.welcome, [[menuButton(lang)]]);
     } else if (command === "menu") {
       await menu.open(chatId, user);
+    } else if (command === "battle") {
+      await suggest(chatId, user, release, "", undefined, "battle");
     } else if (command === "suggest") {
       await suggest(chatId, user, release, argument.slice(0, MAX_NAME_LENGTH));
     } else if (command === "avoid") {
@@ -460,7 +514,14 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     if (data === "cal") {
       await answer();
       if (chatId === undefined || messageId === undefined) return;
-      return suggest(chatId, query.from, release, "", query.message?.photo ? messageId : undefined, true);
+      return suggest(chatId, query.from, release, "", query.message?.photo ? messageId : undefined, "calibrate");
+    }
+
+    // A battle is a text message, so it never takes over a photo card.
+    if (data === "battle") {
+      await answer();
+      if (chatId === undefined) return;
+      return suggest(chatId, query.from, release, "", undefined, "battle");
     }
 
     const spelling = /^n:([\w-]+):([0-2]|keep)$/.exec(data);
@@ -472,6 +533,9 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
       }
       return;
     }
+
+    const tap = /^b:(\d):(a|b|neither|stop)$/.exec(data);
+    if (tap) return onBattle(query, Number(tap[1]), tap[2] as "a" | "b" | "neither" | "stop");
 
     const thumb = /^k:([\w-]+):(up|down|skip)$/.exec(data);
     if (thumb) {
