@@ -100,6 +100,22 @@ export interface LikedSong {
   readonly track: TrackRef;
 }
 
+/** One thing the ratings say about the listener's taste. Positive weights are liked, negative disliked. */
+export interface InferredItem {
+  readonly name: string;
+  readonly weight: number;
+}
+
+/** What the engine has worked out from ratings, so the listener can check it. */
+export interface InferredTaste {
+  /** Artists they seem to like that are not yet favorites, strongest first. */
+  readonly artists: readonly InferredItem[];
+  /** Artists their ratings count against, strongest first. */
+  readonly pushedDown: readonly InferredItem[];
+  /** Styles they seem to like that they haven't picked or muted. */
+  readonly tags: readonly InferredItem[];
+}
+
 export interface EngineOptions {
   readonly registry: ProviderRegistry;
   readonly store: UserStore;
@@ -181,6 +197,9 @@ function buildProfile(userId: UserId, input: ProfileInput): UserProfile {
     avoidArtists: cleanList(input.avoidArtists),
     ...(input.adventure !== undefined && ADVENTURES.includes(input.adventure) ? { adventure: input.adventure } : {}),
     ...(input.strictLanguage === true ? { strictLanguage: true } : {}),
+    ...(input.mutedTags !== undefined && input.mutedTags.length > 0
+      ? { mutedTags: [...new Set(input.mutedTags.map(normalizeText).filter((tag) => tag !== ""))] }
+      : {}),
     ...(input.decades !== undefined && input.decades.length > 0
       ? { decades: [...new Set(input.decades.map(decadeStart))].sort((a, b) => a - b) }
       : {}),
@@ -304,6 +323,7 @@ export class RecommendationEngine {
       items.forEach((item, i) => (item.track = enriched[i]!));
     }
 
+    const muted = new Set(profile.mutedTags ?? []);
     const scored: Recommendation[] = [];
     for (const item of pool.values()) {
       const id = songId(item.track);
@@ -311,6 +331,7 @@ export class RecommendationEngine {
       const liking = taste.artists.get(artist) ?? 0;
       if (known.has(id) || avoided.has(artist) || liking <= REJECTED_TASTE) continue;
       if (profile.strictLanguage && profile.languages.length > 0 && !languageAllowed(item.track, profile.languages)) continue;
+      if (muted.size > 0 && item.track.tags.some((tag) => muted.has(normalizeText(tag)))) continue;
       const group: RecommendationGroup =
         liking > 0 ? "favorite" : item.sources.has("similar-artist") || item.sources.has("similar-track") ? "proxy" : "wildcard";
       const score = scoreTrack(
@@ -554,16 +575,98 @@ export class RecommendationEngine {
     const key = normalizeText(name);
     const kept = profile.avoidArtists.filter((artist) => normalizeText(artist) !== key);
     const updated = kept.length === profile.avoidArtists.length ? profile : await this.updateProfile(userId, { avoidArtists: kept });
-    for (const rating of await this.#store.listRatings(userId)) {
-      if (rating.value <= 2 && !rating.onlySong && normalizeText(rating.track.artist) === key) {
-        await this.#store.saveRating(userId, { ...rating, onlySong: true });
-      }
-    }
+    await this.#setAside(userId, name, true);
     return updated;
+  }
+
+  /** What the ratings say the listener likes and dislikes, strongest first. One-off ratings don't count. */
+  async inferredTaste(userId: UserId, limit = 8): Promise<InferredTaste> {
+    const profile = await this.#profile(userId);
+    const artists = new Map<string, InferredItem>();
+    const tags = new Map<string, InferredItem>();
+    const add = (map: Map<string, InferredItem>, name: string, amount: number) => {
+      const key = normalizeText(name);
+      if (key === "") return;
+      const old = map.get(key);
+      map.set(key, { name: old?.name ?? name, weight: (old?.weight ?? 0) + amount });
+    };
+    for (const { track, value, onlySong } of await this.#store.listRatings(userId)) {
+      if (onlySong) continue;
+      add(artists, track.artist, (value - 3) / 2);
+      for (const tag of track.tags) add(tags, tag, (value - 3) / 2);
+    }
+    const known = (names: readonly string[]) => new Set(names.map(normalizeText));
+    const left = (map: Map<string, InferredItem>, skip: ReadonlySet<string>) =>
+      [...map].filter(([key, item]) => !skip.has(key) && item.weight !== 0).map(([, item]) => item);
+    const people = left(artists, known([...profile.favoriteArtists, ...profile.avoidArtists]));
+    return {
+      artists: people.filter((i) => i.weight > 0).sort((a, b) => b.weight - a.weight).slice(0, limit),
+      pushedDown: people.filter((i) => i.weight < 0).sort((a, b) => a.weight - b.weight).slice(0, limit),
+      tags: left(tags, known([...(profile.genres ?? []), ...(profile.mutedTags ?? [])]))
+        .filter((i) => i.weight > 0)
+        .sort((a, b) => b.weight - a.weight)
+        .slice(0, limit),
+    };
+  }
+
+  /** Makes an inferred artist a favorite. */
+  async pinArtist(userId: UserId, name: string): Promise<UserProfile> {
+    const profile = await this.#profile(userId);
+    if (profile.favoriteArtists.some((a) => normalizeText(a) === normalizeText(name))) return profile;
+    return this.updateProfile(userId, { favoriteArtists: [...profile.favoriteArtists, name] });
+  }
+
+  /** Never suggests this artist again. */
+  async avoidArtist(userId: UserId, name: string): Promise<UserProfile> {
+    const profile = await this.#profile(userId);
+    if (profile.avoidArtists.some((a) => normalizeText(a) === normalizeText(name))) return profile;
+    return this.updateProfile(userId, { avoidArtists: [...profile.avoidArtists, name] });
+  }
+
+  /** Stops every rating of this artist from counting, so they are judged afresh. */
+  async resetArtist(userId: UserId, name: string): Promise<void> {
+    await this.#profile(userId);
+    await this.#setAside(userId, name, false);
+  }
+
+  /** Makes an inferred style a picked genre. */
+  async pinTag(userId: UserId, tag: string): Promise<UserProfile> {
+    const profile = await this.#profile(userId);
+    const key = normalizeText(tag);
+    return this.updateProfile(userId, {
+      genres: [...(profile.genres ?? []).filter((g) => normalizeText(g) !== key), tag],
+      mutedTags: (profile.mutedTags ?? []).filter((t) => t !== key),
+    });
+  }
+
+  /** Hides every song with this tag. */
+  async muteTag(userId: UserId, tag: string): Promise<UserProfile> {
+    const profile = await this.#profile(userId);
+    const key = normalizeText(tag);
+    return this.updateProfile(userId, {
+      mutedTags: [...(profile.mutedTags ?? []), key],
+      genres: (profile.genres ?? []).filter((g) => normalizeText(g) !== key),
+    });
+  }
+
+  async unmuteTag(userId: UserId, tag: string): Promise<UserProfile> {
+    const profile = await this.#profile(userId);
+    const key = normalizeText(tag);
+    return this.updateProfile(userId, { mutedTags: (profile.mutedTags ?? []).filter((t) => t !== key) });
   }
 
   async deleteUser(userId: UserId): Promise<void> {
     await this.#store.deleteUser(userId);
+  }
+
+  /** Makes this artist's ratings (only the low ones with `lowOnly`) stop counting towards taste. */
+  async #setAside(userId: UserId, name: string, lowOnly: boolean): Promise<void> {
+    const key = normalizeText(name);
+    for (const rating of await this.#store.listRatings(userId)) {
+      if (!rating.onlySong && (!lowOnly || rating.value <= 2) && normalizeText(rating.track.artist) === key) {
+        await this.#store.saveRating(userId, { ...rating, onlySong: true });
+      }
+    }
   }
 
   /** Artists whose other spellings are worth looking up, most important first. */
@@ -691,7 +794,8 @@ export class RecommendationEngine {
       tags = [...new Set(infos.flatMap((i) => i.info?.tags.slice(0, 2) ?? []))];
     }
     const picked = (profile.genres ?? []).slice(0, MAX_GENRES);
-    const learned = tags.filter((tag) => !picked.includes(tag)).slice(0, MAX_TAGS);
+    const mutedTags = new Set(profile.mutedTags ?? []);
+    const learned = tags.filter((tag) => !picked.includes(tag) && !mutedTags.has(normalizeText(tag))).slice(0, MAX_TAGS);
     for (const tag of [...picked, ...learned]) fetch("tag", { kind: "tag", tag }, byTag(tag));
 
     const moodName = mood === undefined ? "" : normalizeText(mood);
