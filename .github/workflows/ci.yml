@@ -1,12 +1,15 @@
 name: CI
 
 # Runs on pull requests, and again on main after a merge: Render deploys only
-# once the checks on the main commit pass.
+# once the checks on the main commit pass. Changes to only docs or the license
+# are skipped.
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md", "LICENSE"]
   pull_request:
     types: [opened, synchronize, reopened]
+    paths-ignore: ["**.md", "LICENSE"]
 
 permissions:
   contents: read
