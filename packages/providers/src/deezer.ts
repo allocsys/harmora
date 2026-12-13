@@ -9,6 +9,8 @@ const QUOTA_CODE = 4;
 const QUOTA_WAIT_MS = 5_000;
 /** Requests started per window, kept under the quota. */
 const QUOTA_REQUESTS = 45;
+/** Requests allowed to wait for a free slot; past it a call fails at once instead of queueing. */
+const MAX_WAITING = 60;
 const MAX_CACHED_IDS = 1000;
 
 export interface DeezerOptions {
@@ -97,13 +99,20 @@ export function createDeezerProvider(options: DeezerOptions = {}): Provider {
   const artistIds = new Map<string, number>();
 
   const starts: number[] = [];
-  /** Waits until another request fits in the quota window. */
+  let waiting = 0;
+  /** Waits until another request fits in the quota window; fails at once if too many already wait. */
   async function takeSlot(): Promise<void> {
     for (;;) {
       const now = Date.now();
       while (starts.length > 0 && now - starts[0]! >= QUOTA_WAIT_MS) starts.shift();
       if (starts.length < QUOTA_REQUESTS) return void starts.push(now);
-      await sleep(QUOTA_WAIT_MS - (now - starts[0]!));
+      if (waiting >= MAX_WAITING) throw new DeezerError("Deezer is busy: too many requests waiting", QUOTA_CODE);
+      waiting++;
+      try {
+        await sleep(QUOTA_WAIT_MS - (now - starts[0]!));
+      } finally {
+        waiting--;
+      }
     }
   }
 

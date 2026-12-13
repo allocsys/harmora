@@ -47,9 +47,13 @@ const SCHEMA = [
    )`,
   // Added later, so existing databases get them too.
   `ALTER TABLE harmora_songs ADD COLUMN IF NOT EXISTS kind text`,
+  `ALTER TABLE harmora_songs ADD COLUMN IF NOT EXISTS seen_at timestamptz NOT NULL DEFAULT now()`,
   `ALTER TABLE harmora_ratings ADD COLUMN IF NOT EXISTS kind text`,
   `ALTER TABLE harmora_ratings ADD COLUMN IF NOT EXISTS only_song boolean NOT NULL DEFAULT false`,
 ];
+
+/** Unrated songs kept per person, newest first. */
+const MAX_UNRATED_SONGS = 2000;
 
 const FOREIGN_KEY_VIOLATION = "23503";
 
@@ -103,8 +107,21 @@ export class PostgresUserStore implements UserStore {
       userId,
       `INSERT INTO harmora_songs (user_id, song_id, track, kind)
        SELECT $1, item->>'songId', item->'track', item->>'group' FROM jsonb_array_elements($2::jsonb) AS item
-       ON CONFLICT (user_id, song_id) DO UPDATE SET track = EXCLUDED.track, kind = EXCLUDED.kind`,
+       ON CONFLICT (user_id, song_id) DO UPDATE SET track = EXCLUDED.track, kind = EXCLUDED.kind, seen_at = now()`,
       [userId, JSON.stringify(unique)],
+    );
+    // Songs shown but never rated only matter while their card can still be tapped.
+    await this.#forUser(
+      userId,
+      `DELETE FROM harmora_songs s
+       WHERE s.user_id = $1
+         AND NOT EXISTS (SELECT 1 FROM harmora_ratings r WHERE r.user_id = s.user_id AND r.song_id = s.song_id)
+         AND (s.seen_at < now() - interval '30 days'
+              OR s.song_id IN (SELECT q.song_id FROM harmora_songs q
+                               WHERE q.user_id = $1
+                                 AND NOT EXISTS (SELECT 1 FROM harmora_ratings r WHERE r.user_id = q.user_id AND r.song_id = q.song_id)
+                               ORDER BY q.seen_at DESC, q.song_id OFFSET ${MAX_UNRATED_SONGS}))`,
+      [userId],
     );
   }
 

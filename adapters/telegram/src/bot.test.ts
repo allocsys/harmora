@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { ProviderRegistry, RecommendationEngine } from "@harmora/core";
 import type { Provider } from "@harmora/core";
 import { InMemoryUserStore } from "@harmora/storage";
 import type { Update } from "./api.ts";
 import { createTelegramApi } from "./api.ts";
 import { asBattle, createBattle } from "./battle.ts";
-import { createBot } from "./bot.ts";
+import { createAllowance, createBot } from "./bot.ts";
 import { seedFromLink } from "./seed.ts";
 import { createHttpServer } from "./server.ts";
 
@@ -709,11 +709,25 @@ test("a battle survives a restart, previews beat search links, neither crowns no
 });
 
 /** A bot whose catalogue has one song per tag, each with a preview flag and a fresh link on request. */
-function battleBot(options: { failEdit?: () => boolean; freshPreview?: () => string | Promise<string | undefined> | undefined } = {}) {
+function battleBot(
+  options: {
+    failEdit?: () => boolean;
+    freshPreview?: () => string | Promise<string | undefined> | undefined;
+    /** Searches hold here until it resolves. */
+    gate?: Promise<void>;
+    onArtistSearch?: () => void;
+  } = {},
+) {
   const registry = new ProviderRegistry();
   registry.register({
     id: "tags",
-    tracksByTag: async (tag) => [
+    searchArtists: async () => {
+      options.onArtistSearch?.();
+      return [];
+    },
+    tracksByTag: async (tag) => {
+      await options.gate;
+      return [
       {
         title: `${tag} song`,
         artist: `${tag} act`,
@@ -722,7 +736,8 @@ function battleBot(options: { failEdit?: () => boolean; freshPreview?: () => str
         previewUrl: "https://prev.example/stale.mp3",
         externalIds: {},
       },
-    ],
+    ];
+    },
     previewUrl: async () => (options.freshPreview ? options.freshPreview() : "https://prev.example/fresh.mp3"),
   });
   const sent: Record<string, any>[] = [];
@@ -739,11 +754,14 @@ function battleBot(options: { failEdit?: () => boolean; freshPreview?: () => str
     engine: new RecommendationEngine({ registry, store, random: () => 0 }),
     store,
     log: (message) => void logged.push(message),
+    // Imports and links never reach the real network from a test.
+    fetch: async () => new Response("{}", { status: 404 }),
   });
   const from = { id: 7 };
   const chat = { id: 7, type: "private" };
   let id = 0;
-  const say = (text: string) => dispatch({ update_id: ++id, message: { message_id: id, from, chat, text } });
+  const say = (text: string, person = 7) =>
+    dispatch({ update_id: ++id, message: { message_id: id, from: { id: person }, chat: { id: person, type: "private" }, text } });
   const press = (data: string, message_id: number) =>
     dispatch({ update_id: ++id, callback_query: { id: `cb${id}`, from, data, message: { message_id, chat } } });
   const cards = () => sent.filter((s) => s.method === "sendPhoto" || s.method === "editMessageMedia");
@@ -752,7 +770,8 @@ function battleBot(options: { failEdit?: () => boolean; freshPreview?: () => str
   // Every call that reaches the chat hands out the next message id, in order.
   const lastCardId = () => sent.findLastIndex((s) => s.method === "sendPhoto") + 1;
   const answers = () => sent.filter((s) => s.method === "answerCallbackQuery");
-  return { say, press, sent, logged, store, caption, rows, lastCardId, answers };
+  const texts = (person = 7) => sent.filter((s) => s.method === "sendMessage" && s.chat_id === person).map((s) => String(s.text));
+  return { say, press, sent, logged, store, caption, rows, lastCardId, answers, texts };
 }
 
 test("a preview button asks for a fresh link and sends the audio; without one it says so", async () => {
@@ -852,4 +871,62 @@ test("preview taps are limited: one lookup at a time, a few a minute, repeats re
   assert.equal(lookups, 1);
   assert.equal(audio().length, 10);
   assert.equal(slowed().length, 49 + 3);
+});
+
+test("typed names past the allowance are saved as typed, not checked and not dropped", async () => {
+  let lookups = 0;
+  const bot = battleBot({ onArtistSearch: () => void lookups++ });
+  // Five names cost ten of the twenty a minute.
+  for (let i = 0; i < 6; i++) await bot.say([1, 2, 3, 4, 5].map((n) => `band ${i}-${n}`).join(", "));
+  assert.equal(lookups, 10);
+  const userId = (await bot.store.findUserByAccount("telegram", "7"))!;
+  const saved = (await bot.store.getProfile(userId))!.favoriteArtists;
+  assert.equal(saved.length, 30);
+  assert.ok(saved.includes("band 5-5"));
+});
+
+test("pasted links and imports share a per-person allowance and then say so", async () => {
+  const bot = battleBot();
+  // A link costs two of twenty: ten pass (unsupported site, so no request), the eleventh doesn't.
+  for (let i = 0; i < 11; i++) await bot.say(`https://example.com/${i}`);
+  const texts = bot.texts();
+  assert.equal(texts.filter((t) => /lot of lookups/.test(t)).length, 1);
+  assert.match(texts.at(-1)!, /lot of lookups/);
+  // The allowance is spent for this person only.
+  await bot.say("/import someone", 8);
+  assert.doesNotMatch(bot.texts(8).at(-1)!, /lot of lookups/);
+  // Imports cost three: another person can do six, not seven.
+  for (let i = 0; i < 7; i++) await bot.say("/import nobody", 9);
+  assert.equal(bot.texts(9).filter((t) => /lot of lookups/.test(t)).length, 1);
+});
+
+test("only a few searches run at once across everyone; the rest are told to wait", async () => {
+  let open!: () => void;
+  const bot = battleBot({ gate: new Promise<void>((resolve) => (open = resolve)) });
+  const running = [1, 2, 3, 4].map((person) => bot.say("/battle", person));
+  await bot.say("/battle", 5);
+  assert.match(bot.texts(5).at(-1)!, /Lots of people/);
+  open();
+  await Promise.all(running);
+  assert.equal(bot.sent.filter((s) => s.method === "sendPhoto").length, 4);
+  // Someone turned away loses nothing: once a search ends, they can go.
+  await bot.say("/battle", 5);
+  assert.equal(bot.sent.filter((s) => s.method === "sendPhoto" && s.chat_id === 5).length, 1);
+});
+
+test("an allowance slides with time, counts nothing it refuses, and forgets people who left", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
+  const allow = createAllowance(10, 1_000);
+  assert.ok(allow(1, 6));
+  assert.equal(allow(1, 6), false); // would be 12
+  assert.ok(allow(1, 4)); // the refusal cost nothing
+  assert.equal(allow(1), false);
+  t.mock.timers.tick(1_000);
+  assert.ok(allow(1, 10));
+  // Thousands of people ask once and never return: the next ask sweeps them out.
+  for (let person = 100; person < 2_200; person++) allow(person);
+  assert.ok(allow.tracked() > 2_000);
+  t.mock.timers.tick(1_000);
+  allow(5);
+  assert.ok(allow.tracked() < 5);
 });
