@@ -186,9 +186,11 @@ function card(deck: Deck) {
       : [];
   return {
     // Cover, names and reason would all give the artist away.
-    photo: hidden ? PLACEHOLDER_COVER : (track.artworkUrl ?? PLACEHOLDER_COVER),
-    caption:
-      (hidden
+    photo: hidden || asked ? PLACEHOLDER_COVER : (track.artworkUrl ?? PLACEHOLDER_COVER),
+    // An open question is about earlier songs, so the song on the deck stays out of the card.
+    caption: asked
+      ? escapeHtml(asked.text)
+      : (hidden
         ? `<b>${t.mystery}</b>\n${t.blindHint}\n\n`
         : `<b>${escapeHtml(track.title)}</b>\n${escapeHtml(track.artist)}\n\n` +
           (reason ? `<i>${escapeHtml(describeReason(reason, lang))}</i>\n` : "")) +
@@ -200,23 +202,24 @@ function card(deck: Deck) {
           ? `\n${t.guess} ${guess}⭐`
           : `\n${t.guess} ${guess}⭐ · ${t.guessOn} ${rated}⭐ (${guess === rated ? t.guessExact : `${t.guessOff} ${Math.abs(guess - rated)}`})` +
             (deck.tally ? `\n${deck.tally}` : "")
-        : "") +
-      (asked ? `\n\n${escapeHtml(asked.text)}` : ""),
+        : ""),
     parse_mode: "HTML",
     reply_markup: {
-      inline_keyboard: [
-        [
-          // The preview link expires within minutes, so the tap fetches a fresh one.
-          track.previewUrl
-            ? { text: t.preview, callback_data: `${hidden ? "bv" : "v"}:${song.songId}`, style: "primary" as const }
-            : { text: t.listen, url: `https://www.youtube.com/results?search_query=${query}` },
-          // A blind song would be named by it.
-          ...(hidden ? [] : [{ text: t.lyrics, url: `https://www.google.com/search?q=${query}%20lyrics` }]),
-        ],
-        // While a question is open, only its answers show: the song's own rating and
-        // navigation would be mistaken for answers about the song being asked about.
-        ...(asked ? asked.buttons : deck.calibrating ? [thumbs] : [stars, nav, ...guiltyRow]),
-      ],
+      // While a question is open, only its answers show: the song's own rating, navigation and
+      // preview would be mistaken for answers about the song being asked about.
+      inline_keyboard: asked
+        ? asked.buttons
+        : [
+            [
+              // The preview link expires within minutes, so the tap fetches a fresh one.
+              track.previewUrl
+                ? { text: t.preview, callback_data: `${hidden ? "bv" : "v"}:${song.songId}`, style: "primary" as const }
+                : { text: t.listen, url: `https://www.youtube.com/results?search_query=${query}` },
+              // A blind song would be named by it.
+              ...(hidden ? [] : [{ text: t.lyrics, url: `https://www.google.com/search?q=${query}%20lyrics` }]),
+            ],
+            ...(deck.calibrating ? [thumbs] : [stars, nav, ...guiltyRow]),
+          ],
     },
   };
 }
