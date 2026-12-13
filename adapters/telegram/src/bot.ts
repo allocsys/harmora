@@ -86,14 +86,22 @@ function question({ lows, total, trait }: Asking, lang: Lang): { text: string; b
     const list = lows.map((low, i) => `${i + 1}. ${name(low)}`).join("\n");
     return {
       text: `${t.lowSongs}\n${list}\n\n${askAbout(trait, lang)}`,
-      buttons: (["yes", "no"] as const)
-        .map((id) => [{ text: t[id], callback_data: `c:${id}` }])
-        .concat([[other, { text: t.skip, callback_data: "c:skip" }]]),
+      buttons: [
+        ...(["yes", "no"] as const).map((id): Button[] => [
+          { text: t[id], callback_data: `c:${id}`, style: id === "yes" ? "success" : "danger" },
+        ]),
+        [other, { text: t.skip, callback_data: "c:skip" }],
+      ],
     };
   }
   // One song at a time: an answer or a skip brings up the next.
   const low = lows[0]!;
-  const answers = low.problems.map((p) => ({ text: t[p], callback_data: `w:${low.songId}:${p}` }));
+  // Blue: what to steer away from. Green: only this song, no change of taste.
+  const answers = low.problems.map((p) => ({
+    text: t[p],
+    callback_data: `w:${low.songId}:${p}`,
+    style: p === "song" ? ("success" as const) : ("primary" as const),
+  }));
   return {
     text: `${t.lowSong} (${total - lows.length + 1}/${total})\n${name(low)}\n\n${t.whatWrong}`,
     buttons: [
@@ -141,10 +149,16 @@ function card(deck: Deck) {
       ? { text: t.next, callback_data: `${turn}:${index + 1}` }
       : { text: t.more, callback_data: deck.blind ? "blind" : "go" },
   );
-  const stars = [1, 2, 3, 4, 5].map((n) => ({ text: rated === n ? `✅ ${n}` : `${n}⭐`, callback_data: `${deck.blind ? "q" : "r"}:${song.songId}:${n}` }));
-  const thumbs = (["down", "skip", "up"] as const).map((id) => ({
+  const starStyle = (n: number) => (n <= 2 ? { style: "danger" as const } : n >= 4 ? { style: "success" as const } : {});
+  const stars: Button[] = [1, 2, 3, 4, 5].map((n) => ({
+    text: rated === n ? `✅ ${n}` : `${n}⭐`,
+    callback_data: `${deck.blind ? "q" : "r"}:${song.songId}:${n}`,
+    ...starStyle(n),
+  }));
+  const thumbs: Button[] = (["down", "skip", "up"] as const).map((id) => ({
     text: { down: "👎", skip: "⏭", up: "👍" }[id],
     callback_data: `k:${song.songId}:${id}`,
+    ...(id === "down" ? { style: "danger" as const } : id === "up" ? { style: "success" as const } : {}),
   }));
   const asked = deck.asking ? question(deck.asking, lang) : undefined;
   return {
@@ -164,11 +178,12 @@ function card(deck: Deck) {
         [
           // The preview link expires within minutes, so the tap fetches a fresh one.
           track.previewUrl
-            ? { text: t.preview, callback_data: `${hidden ? "bv" : "v"}:${song.songId}` }
+            ? { text: t.preview, callback_data: `${hidden ? "bv" : "v"}:${song.songId}`, style: "primary" as const }
             : { text: t.listen, url: `https://www.youtube.com/results?search_query=${query}` },
         ],
-        ...(deck.calibrating ? [thumbs] : [stars, nav]),
-        ...(asked?.buttons ?? []),
+        // While a question is open, only its answers show: the song's own rating and
+        // navigation would be mistaken for answers about the song being asked about.
+        ...(asked ? asked.buttons : deck.calibrating ? [thumbs] : [stars, nav]),
       ],
     },
   };

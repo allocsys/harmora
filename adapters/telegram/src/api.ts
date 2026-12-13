@@ -30,10 +30,14 @@ export interface Update {
   readonly callback_query?: CallbackQuery;
 }
 
+/** Telegram's button colors; older apps show an unstyled button instead. */
+export type ButtonStyle = "primary" | "success" | "danger";
+
 export interface Button {
   readonly text: string;
   readonly callback_data?: string;
   readonly url?: string;
+  readonly style?: ButtonStyle;
 }
 
 const MAX_RETRIES = 2;

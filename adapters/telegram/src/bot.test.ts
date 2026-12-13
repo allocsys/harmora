@@ -142,6 +142,12 @@ test("low ratings on new artists ask once what is wrong and keep the answer", as
   assert.ok(data.includes("c:yes"));
   assert.ok(data.includes("c:no") && data.includes("c:other"));
   assert.match(caption(), /t3 — a3 \(1⭐\)/);
+  // Only the answers are offered (the song's own stars and arrows are hidden), in colors.
+  const open = sent.at(-1)!.params.reply_markup.inline_keyboard.flat() as { text: string; callback_data: string; style?: string }[];
+  assert.ok(!open.some((b) => /^[rp]:/.test(b.callback_data)), "no rating or navigation while asking");
+  assert.equal(open.find((b) => b.callback_data === "c:yes")!.style, "success");
+  assert.equal(open.find((b) => b.callback_data === "c:no")!.style, "danger");
+  assert.equal(open.find((b) => b.callback_data === "c:skip")!.style, undefined);
   await press("c:yes");
   assert.doesNotMatch(caption(), /You rated these new songs low/);
   assert.equal(sent.at(-1)!.params.reply_markup.inline_keyboard.length, 3);
