@@ -35,6 +35,8 @@ const en = {
   genres: "🎼 Genres",
   regions: "🌍 Regions",
   songs: "❤️ Liked songs",
+  avoided: "🚫 Avoided artists",
+  avoidedList: "Artists you never want to hear. Tap one to allow them again.",
   artistList: "Your favorite artists. Tap one to remove it.",
   genreList: "Tap genres to add or remove them.",
   regionList: "Tap countries whose popular music you want. Some have no chart yet.",
@@ -55,6 +57,8 @@ const fa: typeof en = {
   genres: "🎼 سبک‌ها",
   regions: "🌍 کشورها",
   songs: "❤️ آهنگ‌های محبوب",
+  avoided: "🚫 خواننده‌های ردشده",
+  avoidedList: "خواننده‌هایی که نمی‌خواهی بشنوی. برای اجازه‌ی دوباره روی نام بزن.",
   artistList: "خواننده‌های محبوبت. برای حذف روی نام بزن.",
   genreList: "برای اضافه یا حذف روی سبک بزن.",
   regionList: "کشورهایی که موسیقی محبوبشان را می‌خواهی انتخاب کن. بعضی‌ها هنوز فهرستی ندارند.",
@@ -101,6 +105,7 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
       buttons: [
         [{ text: t.artists, callback_data: "m:a:0" }, { text: t.genres, callback_data: "m:g" }],
         [{ text: t.regions, callback_data: "m:r" }, { text: t.songs, callback_data: "m:s:0" }],
+        [{ text: t.avoided, callback_data: "m:v:0" }],
         [{ text: t.suggest, callback_data: "go" }],
       ],
     };
@@ -109,7 +114,7 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
   /** A paged list with one remove button per item. */
   function list(
     lang: Lang,
-    kind: "a" | "s",
+    kind: "a" | "s" | "v",
     title: string,
     items: readonly { label: string; data: string }[],
     wanted: number,
@@ -124,7 +129,9 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
     if (page > 0) nav.push({ text: "‹", callback_data: `m:${kind}:${page - 1}` });
     if (page < pages - 1) nav.push({ text: "›", callback_data: `m:${kind}:${page + 1}` });
     if (nav.length > 0) buttons.push(nav);
-    buttons.push([{ text: t.add, callback_data: kind === "a" ? "m:aadd" : "m:sadd" }, back(lang)]);
+    buttons.push(
+      kind === "v" ? [back(lang)] : [{ text: t.add, callback_data: kind === "a" ? "m:aadd" : "m:sadd" }, back(lang)],
+    );
     return { text: items.length === 0 ? `${title}\n\n${t.empty}` : title, buttons };
   }
 
@@ -134,6 +141,15 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
       "a",
       TEXT[lang].artistList,
       profile.favoriteArtists.map((name) => ({ label: name, data: `m:ax:${idOf(name)}` })),
+      page,
+    );
+
+  const avoided = (lang: Lang, profile: UserProfile, page = 0) =>
+    list(
+      lang,
+      "v",
+      TEXT[lang].avoidedList,
+      profile.avoidArtists.map((name) => ({ label: name, data: `m:vx:${idOf(name)}` })),
       page,
     );
 
@@ -202,6 +218,12 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
       case "ax": {
         const favoriteArtists = profile.favoriteArtists.filter((name) => idOf(name) !== value);
         return artists(lang, await engine.updateProfile(profile.userId, { favoriteArtists }));
+      }
+      case "v":
+        return avoided(lang, profile, Number(value) || 0);
+      case "vx": {
+        const name = profile.avoidArtists.find((artist) => idOf(artist) === value);
+        return avoided(lang, name === undefined ? profile : await engine.unavoidArtist(profile.userId, name));
       }
       case "s":
         return songs(lang, profile, Number(value) || 0);
