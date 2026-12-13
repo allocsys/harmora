@@ -41,4 +41,16 @@ export type { InferredItem, InferredTaste, LikedSong, ProxyFeedbackState, ProxyL
 export { withCache, withStoredArtistInfo } from "./cache.ts";
 export type { ArtistInfoStore, CacheOptions } from "./cache.ts";
 export { activeAnswers } from "./feedback.ts";
-export { buildTaste } from "./scoring.ts";
+export { WEIGHTS, buildTaste } from "./scoring.ts";
+export type { Weights } from "./scoring.ts";
+export { TUNABLE_WEIGHTS, evaluateScoring, tuneWeights } from "./evaluate.ts";
+export type {
+  EvaluationOptions,
+  EvaluationReport,
+  EvaluationUser,
+  Metrics,
+  TunableWeight,
+  TuningOptions,
+  TuningResult,
+  WeightChange,
+} from "./evaluate.ts";

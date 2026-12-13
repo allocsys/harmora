@@ -36,6 +36,21 @@ const FORMATIVE_AGES = { from: 12, to: 25 } as const;
 
 export type SourceKind = keyof typeof WEIGHTS.source;
 
+/** The shape of `WEIGHTS`, with plain numbers so a tuned copy can be passed to `scoreTrack`. */
+export interface Weights {
+  readonly source: Readonly<Record<SourceKind, number>>;
+  readonly extraProvider: number;
+  readonly proxySupport: number;
+  readonly artist: number;
+  readonly tag: number;
+  readonly country: number;
+  readonly language: number;
+  readonly era: number;
+  readonly decade: number;
+  readonly exploration: number;
+  readonly disliked: number;
+}
+
 export interface Taste {
   /** Keyed by `artistKey(name)`, so every spelling of an artist counts together. Positive means liked. */
   readonly artists: ReadonlyMap<string, number>;
@@ -99,42 +114,44 @@ export function scoreTrack(
   random: number,
   currentYear: number,
   feedback?: ActiveAnswers,
+  weights: Weights = WEIGHTS,
 ): number {
   const { track } = input;
+  const w = weights;
   // What the listener said was wrong with new suggestions makes those signals count more for them.
   const answers = input.group === "proxy" ? feedback : undefined;
   const complaint = (name: ProxyComplaint) => answers?.complaints.get(name) ?? 0;
   const boost = (name: ProxyComplaint) => 1 + 2 * complaint(name);
   let score = 0;
-  for (const source of input.sources) score += WEIGHTS.source[source];
-  score += WEIGHTS.extraProvider * Math.min(Math.max(input.providerWeight - 1, 0), 2);
-  score += WEIGHTS.proxySupport * (1 + complaint("too-different")) * Math.tanh(input.proxySupport);
+  for (const source of input.sources) score += w.source[source];
+  score += w.extraProvider * Math.min(Math.max(input.providerWeight - 1, 0), 2);
+  score += w.proxySupport * (1 + complaint("too-different")) * Math.tanh(input.proxySupport);
 
   // tanh keeps one heavily rated artist or tag from drowning everything else.
-  score += WEIGHTS.artist * Math.tanh(taste.artists.get(taste.artistKey(track.artist)) ?? 0);
+  score += w.artist * Math.tanh(taste.artists.get(taste.artistKey(track.artist)) ?? 0);
   if (track.tags.length > 0) {
     const total = track.tags.reduce((sum, tag) => sum + Math.tanh(taste.tags.get(normalizeText(tag)) ?? 0), 0);
-    score += WEIGHTS.tag * (total / track.tags.length);
+    score += w.tag * (total / track.tags.length);
   }
 
   if (input.inLocalChart || (track.country !== undefined && regionsOf(profile).includes(track.country))) {
-    score += WEIGHTS.country;
+    score += w.country;
   }
   // Persian is often untagged, so the script of the text is a useful hint.
   const persianText = profile.languages.includes("fa") && PERSO_ARABIC.test(`${track.artist} ${track.title}`);
   if (persianText || (track.language !== undefined && profile.languages.includes(track.language))) {
-    score += WEIGHTS.language * boost("wrong-language");
+    score += w.language * boost("wrong-language");
   } else if (track.language !== undefined) {
-    score -= WEIGHTS.language * complaint("wrong-language");
+    score -= w.language * complaint("wrong-language");
   }
   if (profile.age !== undefined && track.year !== undefined) {
     const ageAtRelease = profile.age - (currentYear - track.year);
-    if (ageAtRelease >= FORMATIVE_AGES.from && ageAtRelease <= FORMATIVE_AGES.to) score += WEIGHTS.era * boost("wrong-era");
+    if (ageAtRelease >= FORMATIVE_AGES.from && ageAtRelease <= FORMATIVE_AGES.to) score += w.era * boost("wrong-era");
   }
-  if (track.year !== undefined && profile.decades?.includes(Math.floor(track.year / 10) * 10)) score += WEIGHTS.decade;
+  if (track.year !== undefined && profile.decades?.includes(Math.floor(track.year / 10) * 10)) score += w.decade;
   if (answers !== undefined) {
     const disliked = Math.max(0, ...traitsOf(track).map((t) => answers.dislikes.get(traitId(t)) ?? 0));
-    score -= WEIGHTS.disliked * disliked;
+    score -= w.disliked * disliked;
   }
-  return score + WEIGHTS.exploration * random;
+  return score + w.exploration * random;
 }
