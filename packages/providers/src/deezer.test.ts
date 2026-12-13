@@ -44,6 +44,27 @@ test("similarTracks uses the artist radio without the seed song", async () => {
   assert.deepEqual(found?.map((t) => t.title), ["Other"]);
 });
 
+test("explicit lyrics and rank are kept, rank as popularity", async () => {
+  const { provider } = make({
+    "/search": {
+      data: [
+        { ...song(1, "Raw", "Star"), explicit_lyrics: true, rank: 950_000 },
+        { ...song(2, "Clean", "Nobody"), explicit_lyrics: false, rank: 12_000 },
+        song(3, "Bare", "Unknown"),
+      ],
+    },
+  });
+  const found = await provider.search?.("x", 5);
+  assert.deepEqual(
+    found?.map((t) => [t.explicit, t.popularity]),
+    [
+      [true, 0.95],
+      [false, 0.012],
+      [undefined, undefined],
+    ],
+  );
+});
+
 test("unknown artists give nothing", async () => {
   const { provider } = make({});
   assert.deepEqual(await provider.artistTopTracks?.("nobody", 5), []);

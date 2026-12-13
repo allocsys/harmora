@@ -24,6 +24,7 @@ export type {
 } from "./engine.ts";
 export type {
   Adventure,
+  Popularity,
   ProfileInput,
   ProxyAnswer,
   ProxyComplaint,

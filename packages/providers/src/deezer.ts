@@ -49,13 +49,28 @@ function ids(id: unknown): Readonly<Record<string, string>> {
   return typeof id === "number" ? { deezer: String(id) } : {};
 }
 
+/** Deezer's rank runs from 0 to about a million for the biggest hits. */
+const MAX_RANK = 1_000_000;
+
 function toTracks(body: unknown, tags: readonly string[] = []): Track[] {
   return items(body).flatMap((raw) => {
     const title = str(raw.title);
     const artist = isRecord(raw.artist) ? str(raw.artist.name) : undefined;
     if (title === undefined || artist === undefined) return [];
     const artworkUrl = isRecord(raw.album) ? str(raw.album.cover_big) : undefined;
-    return [{ title, artist, tags, ...(artworkUrl ? { artworkUrl } : {}), externalIds: ids(raw.id) }];
+    const popularity =
+      typeof raw.rank === "number" && raw.rank > 0 ? Math.min(raw.rank / MAX_RANK, 1) : undefined;
+    return [
+      {
+        title,
+        artist,
+        tags,
+        ...(artworkUrl ? { artworkUrl } : {}),
+        ...(typeof raw.explicit_lyrics === "boolean" ? { explicit: raw.explicit_lyrics } : {}),
+        ...(popularity !== undefined ? { popularity } : {}),
+        externalIds: ids(raw.id),
+      },
+    ];
   });
 }
 

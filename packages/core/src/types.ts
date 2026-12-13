@@ -29,6 +29,10 @@ export interface Track extends TrackRef {
   readonly year?: number;
   /** Cover image of the release, when known. */
   readonly artworkUrl?: string;
+  /** Whether the lyrics are explicit, when the provider says. */
+  readonly explicit?: boolean;
+  /** How well known the song is, 0 (obscure) to 1 (a hit), when the provider says. */
+  readonly popularity?: number;
   /** Identifiers in external systems, keyed by system, e.g. { musicbrainz: "..." }. */
   readonly externalIds: Readonly<Record<string, string>>;
 }

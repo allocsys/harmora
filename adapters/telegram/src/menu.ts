@@ -1,7 +1,7 @@
 /** The "My taste" menu: one message, edited in place, to view, add and remove what the listener likes. */
 import { createHash } from "node:crypto";
 import { normalizeText } from "@harmora/core";
-import type { Adventure, RecommendationEngine, UserProfile } from "@harmora/core";
+import type { Adventure, Popularity, RecommendationEngine, UserProfile } from "@harmora/core";
 import type { Button, TelegramUser } from "./api.ts";
 import type { Lang } from "./text.ts";
 
@@ -28,6 +28,7 @@ const GENRES: readonly (readonly [tag: string, en: string, fa: string])[] = [
 
 const REGIONS = ["IR", "US", "GB", "DE", "FR", "TR", "ES", "IT", "BR", "IN", "KR", "JP"];
 const ADVENTURES = ["familiar", "balanced", "adventurous"] as const;
+const POPULARITIES = ["hits", "any", "obscure"] as const;
 const LANGUAGES = ["fa", "en", "tr", "ar", "es", "de", "fr", "ko", "ja", "hi"];
 const DECADES = [1960, 1970, 1980, 1990, 2000, 2010, 2020];
 const PERSIAN_DIGITS = "۰۱۲۳۴۵۶۷۸۹";
@@ -60,6 +61,11 @@ const en = {
   languageList: "Tap the languages you like.",
   strictOn: "✅ Only these languages",
   strictOff: "Only these languages",
+  hits: "🔥 Hits",
+  any: "🎵 Any",
+  obscure: "💎 Hidden gems",
+  explicitOn: "✅ No explicit lyrics",
+  explicitOff: "No explicit lyrics",
   decades: "📅 Decades",
   decadeList: "Tap the decades you like most.",
   age: "🎂 Age",
@@ -107,6 +113,11 @@ const fa: typeof en = {
   languageList: "زبان‌هایی که دوست داری را انتخاب کن.",
   strictOn: "✅ فقط این زبان‌ها",
   strictOff: "فقط این زبان‌ها",
+  hits: "🔥 پرطرفدارها",
+  any: "🎵 هرچه",
+  obscure: "💎 کمترشنیده‌شده‌ها",
+  explicitOn: "✅ بدون متن صریح",
+  explicitOff: "بدون متن صریح",
   decades: "📅 دهه‌ها",
   decadeList: "دهه‌هایی که بیشتر دوست داری را انتخاب کن.",
   age: "🎂 سن",
@@ -268,14 +279,17 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
     );
   }
 
-  /** How to steer suggestions: adventure, languages, decades and age. */
+  /** How to steer suggestions: adventure, popularity, languages, decades, explicit and age. */
   function steer(lang: Lang, profile: UserProfile): Screen {
     const t = TEXT[lang];
     const current = profile.adventure ?? "balanced";
+    const fame = profile.popularity ?? "any";
     const buttons: Button[][] = [
       ADVENTURES.map((a) => ({ text: current === a ? `✅ ${t[a]}` : t[a], callback_data: `m:ad:${a}` })),
+      POPULARITIES.map((p) => ({ text: fame === p ? `✅ ${t[p]}` : t[p], callback_data: `m:pop:${p}` })),
       [{ text: t.languages, callback_data: "m:l" }, { text: t.decades, callback_data: "m:d" }],
       [{ text: profile.strictLanguage ? t.strictOn : t.strictOff, callback_data: "m:ls" }],
+      [{ text: profile.hideExplicit ? t.explicitOn : t.explicitOff, callback_data: "m:ex" }],
       [{ text: profile.age === undefined ? t.age : `${t.age}: ${profile.age}`, callback_data: "m:age" }],
     ];
     if (profile.age !== undefined) buttons.push([{ text: t.clearAge, callback_data: "m:agex" }]);
@@ -412,6 +426,12 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
       }
       case "ls":
         return steer(lang, await engine.updateProfile(profile.userId, { strictLanguage: !profile.strictLanguage }));
+      case "pop": {
+        if (!POPULARITIES.some((p) => p === value)) return steer(lang, profile);
+        return steer(lang, await engine.updateProfile(profile.userId, { popularity: value as Popularity }));
+      }
+      case "ex":
+        return steer(lang, await engine.updateProfile(profile.userId, { hideExplicit: !profile.hideExplicit }));
       case "l":
         return languages(lang, profile);
       case "lt": {
