@@ -132,6 +132,32 @@ test("a card can mark a song as known, and deal more like it on a new card", asy
   assert.ok(sent.some((s) => s.method === "sendPhoto"));
 });
 
+test("a brand-new listener can start with a blind set", async () => {
+  const sent: { method: string; params: Record<string, any> }[] = [];
+  const registry = new ProviderRegistry();
+  registry.register({
+    ...provider,
+    tracksByTag: async (tag) => [
+      { title: `${tag} song`, artist: `${tag} act`, tags: [tag], externalIds: {}, previewUrl: "https://example.com/p.mp3" },
+    ],
+  });
+  const store = new InMemoryUserStore();
+  const dispatch = createBot({
+    api: async (method, params = {}) => {
+      sent.push({ method, params });
+      return { message_id: 100 };
+    },
+    engine: new RecommendationEngine({ registry, store, random: () => 0 }),
+    store,
+    log: () => {},
+  });
+  await dispatch({
+    update_id: 1,
+    message: { message_id: 1, from: { id: 7 }, chat: { id: 7, type: "private" }, text: "/blind" },
+  });
+  assert.match(sent.find((s) => s.method === "sendPhoto")!.params.caption, /Mystery song/);
+});
+
 test("a cover Telegram cannot load is replaced by the placeholder", async () => {
   const covered: Provider = {
     ...provider,
