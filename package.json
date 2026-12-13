@@ -1,6 +1,7 @@
 {
   "name": "harmora",
   "private": true,
+  "license": "UNLICENSED",
   "type": "module",
   "packageManager": "pnpm@10.34.10",
   "engines": {
