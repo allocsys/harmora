@@ -100,6 +100,8 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
   const decks = new Map<string, Deck>();
 
   const searching = new Set<number>();
+  /** People whose next typed message answers "what is wrong?". In memory only. */
+  const awaitingNote = new Set<number>();
   const searches = new Map<number, number[]>();
 
   async function edit(method: string, chatId: number, messageId: number, content: Record<string, unknown>): Promise<void> {
@@ -252,6 +254,14 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
     // "/suggest@HarmoraBot calm" -> command "suggest", argument "calm"
     const match = /^\/(\w+)(?:@\w+)?\s*([\s\S]*)$/.exec(text);
     if (!match) {
+      if (awaitingNote.delete(user.id)) {
+        const profile = await findProfile(user);
+        if (profile) {
+          await engine.answerProxyFeedback(profile.userId, "other", text);
+          await send(chatId, t.noteSaved);
+          return;
+        }
+      }
       if (await menu.typed(chatId, user, text)) return;
       const names = parseNames(text);
       if (names.length === 0) return;
@@ -264,6 +274,7 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
     const command = match[1]?.toLowerCase();
     const argument = (match[2] ?? "").trim();
     menu.forget(user);
+    awaitingNote.delete(user.id);
     if (command === "start") {
       await ensureProfile(user);
       await send(chatId, t.welcome, [[menuButton(lang)]]);
@@ -314,6 +325,7 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
     }
 
     if (data.startsWith("m:")) {
+      awaitingNote.delete(query.from.id);
       await answer();
       if (chatId !== undefined && messageId !== undefined) await menu.press(chatId, messageId, query.from, data);
       return;
@@ -325,6 +337,11 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
       if (!profile) return void (await answer());
       await engine.answerProxyFeedback(profile.userId, complaint as ProxyComplaint);
       await answer(t.complaintSaved);
+      if (complaint === "other" && chatId !== undefined) {
+        menu.forget(query.from);
+        awaitingNote.add(query.from.id);
+        await send(chatId, t.askNote);
+      } else awaitingNote.delete(query.from.id);
       if (chatId === undefined || messageId === undefined || !deck) return;
       deck.asking = false;
       return showCard(chatId, messageId, deck);

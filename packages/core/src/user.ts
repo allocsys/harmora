@@ -7,6 +7,8 @@ export type ProxyComplaint = "too-different" | "wrong-language" | "wrong-era" | 
 export interface ProxyFeedback {
   readonly askedAt: number;
   readonly complaints: readonly ProxyComplaint[];
+  /** The listener's latest answer in their own words. */
+  readonly note?: string;
 }
 
 /** What a listener tells us up front. Everything is optional: collect only what helps. */

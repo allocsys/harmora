@@ -295,3 +295,16 @@ test("a running search doesn't hold up other taps, and only one runs at a time",
   await first;
   assert.ok(methods.includes("sendPhoto"));
 });
+
+test("'something else' takes a typed answer instead of saving it as artists", async () => {
+  const { say, press, profile } = setup();
+  await say("Ebi");
+  await press("c:other");
+  await say("too old, and I want Persian");
+  const saved = (await profile())!;
+  assert.deepEqual(saved.favoriteArtists, ["Ebi"]);
+  assert.equal(saved.proxyFeedback?.note, "too old, and I want Persian");
+  assert.deepEqual([...saved.proxyFeedback!.complaints].sort(), ["other", "wrong-era", "wrong-language"]);
+  await say("Dariush");
+  assert.deepEqual((await profile())!.favoriteArtists, ["Ebi", "Dariush"]);
+});
