@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ProviderRegistry, RecommendationEngine, UnknownSongError, UnknownUserError, activeAnswers } from "@harmora/core";
+import { ProviderRegistry, RecommendationEngine, UnknownSongError, UnknownUserError, activeAnswers, buildTaste } from "@harmora/core";
 import type { Provider, Track } from "@harmora/core";
 import { InMemoryUserStore } from "./index.ts";
 
@@ -230,27 +230,42 @@ async function disappointed(artists: string[]) {
 
 const persian = ["ا", "ب", "پ", "ت", "ج", "چ"];
 
-test("the question is about what the low-rated songs share, and is not repeated", async () => {
-  const { engine, store, userId, rate } = await disappointed(persian);
-  const { trait, due } = await engine.proxyFeedback(userId);
+test("the question lists the low songs, names what they share, and is not repeated", async () => {
+  const { engine, store, userId, rate } = await disappointed(persian.slice(0, 3));
+  const { due, lows, trait } = await engine.proxyFeedback(userId);
   assert.equal(due, true);
+  assert.equal(lows.length, 3);
   assert.deepEqual(trait, { kind: "script", value: "persian" });
 
-  await engine.askedProxyQuestion(userId, trait!);
+  await engine.askedProxyQuestion(userId, { songIds: lows.map((l) => l.songId), trait: trait! });
   assert.equal((await engine.proxyFeedback(userId)).due, false, "not asked again right away");
-  await engine.answerProxyFeedback(userId, true);
-  await engine.answerProxyFeedback(userId, true); // a second tap changes nothing
+  await engine.answerProxyTrait(userId, true);
+  await engine.answerProxyTrait(userId, true); // a second tap changes nothing
   const saved = (await store.getProfile(userId))!.proxyFeedback!;
   assert.equal(saved.answers?.length, 1);
   assert.equal(saved.pending, undefined);
 
   for (const artist of persian) await rate(artist, 1);
-  assert.equal((await engine.proxyFeedback(userId)).due, false, "already answered");
+  assert.equal((await engine.proxyFeedback(userId)).trait?.value === "persian", false, "already answered");
 });
 
-test("low ratings with nothing in common don't lead to a question", async () => {
-  const { engine, userId } = await disappointed(["ا", "b", "پ", "d", "ج", "f"]);
-  assert.equal((await engine.proxyFeedback(userId)).due, false);
+test("songs with nothing in common are answered one by one", async () => {
+  const { engine, store, userId } = await disappointed(["ا", "b", "پ"]);
+  const { lows, trait } = await engine.proxyFeedback(userId);
+  assert.equal(trait, undefined);
+  await engine.askedProxyQuestion(userId, { songIds: lows.map((l) => l.songId) });
+  const [first, second, third] = lows;
+  await engine.answerProxySong(userId, first!.songId, "singer");
+  await engine.answerProxySong(userId, second!.songId, "song");
+  await engine.answerProxySong(userId, third!.songId, "style");
+  const profile = (await store.getProfile(userId))!;
+  assert.deepEqual(profile.avoidArtists, [first!.track.artist]);
+  assert.equal(profile.proxyFeedback?.pending, undefined);
+  assert.ok(profile.proxyFeedback?.answers?.every((a) => "trait" in a && a.trait.kind === "tag"));
+  const ratings = await store.listRatings(userId);
+  assert.equal(ratings.find((r) => r.songId === second!.songId)?.onlySong, true);
+  const taste = buildTaste(profile, ratings);
+  assert.equal(taste.artists.get(second!.track.artist), undefined, "one bad song doesn't count against the artist");
 });
 
 test("an answer fades with later ratings and is dropped when the trait is rated well", async () => {
@@ -274,8 +289,8 @@ test("a yes moves new artists with that trait down", async () => {
   const score = async () =>
     (await engine.recommend(userId, { count: 20 })).songs.find((s) => s.track.artist === "Solo")!.score;
   const before = await score();
-  await engine.askedProxyQuestion(userId, { kind: "script", value: "persian" });
-  await engine.answerProxyFeedback(userId, true);
+  await engine.askedProxyQuestion(userId, { songIds: [], trait: { kind: "script", value: "persian" } });
+  await engine.answerProxyTrait(userId, true);
   assert.ok((await score()) < before);
 });
 
@@ -286,7 +301,7 @@ test("happy proxy ratings never trigger the question", async () => {
   for (const song of songs.filter((s) => s.group === "proxy").slice(0, 6)) await engine.recordRating(userId, song.songId, 5);
   const state = await engine.proxyFeedback(userId);
   assert.equal(state.due, false);
-  assert.equal(state.average, 5);
+  assert.deepEqual(state.lows, []);
 });
 
 test("picked genres and every chosen region are fetched", async () => {

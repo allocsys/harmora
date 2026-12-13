@@ -1,4 +1,4 @@
-import type { ProxyTrait, RecommendationReason } from "@harmora/core";
+import type { ProxyTrait, RecommendationReason, SongProblem } from "@harmora/core";
 
 export type Lang = "en" | "fa";
 
@@ -28,6 +28,14 @@ const en = {
   yes: "Yes, fewer of those",
   no: "No, that's not it",
   other: "Something else",
+  lowSongs: "You rated these new songs low:",
+  whatWrong: "Tap a song to say what was wrong.",
+  whatWrongWith: "What was wrong with",
+  skip: "Skip",
+  singer: "Don't like the singer",
+  style: "Wrong style",
+  language: "Wrong language",
+  song: "Just this song",
   complaintSaved: "Thanks, I'll take that into account.",
   askNote: "Tell me what's wrong in one message. Send /help to skip.",
   noteSaved: "Thanks, noted.",
@@ -59,6 +67,14 @@ const fa: typeof en = {
   yes: "بله، کمتر باشد",
   no: "نه، مشکل این نیست",
   other: "چیز دیگر",
+  lowSongs: "به این آهنگ‌های جدید امتیاز کم دادی:",
+  whatWrong: "روی هر آهنگ بزن و بگو مشکلش چه بود.",
+  whatWrongWith: "مشکل این چه بود:",
+  skip: "رد کردن",
+  singer: "خواننده را دوست ندارم",
+  style: "سبکش مناسب نیست",
+  language: "زبانش مناسب نیست",
+  song: "فقط همین آهنگ",
   complaintSaved: "ممنون، در نظر می‌گیرم.",
   askNote: "در یک پیام بنویس مشکل چیست. برای رد کردن /help را بفرست.",
   noteSaved: "ممنون، یادداشت شد.",
@@ -82,8 +98,8 @@ export function askAbout(trait: ProxyTrait, lang: Lang): string {
     what = isFa ? `سبک «${trait.value}»` : `“${trait.value}” songs`;
   }
   return isFa
-    ? `از خواننده‌های جدید، بیشتر به ${what} امتیاز کم داده‌ای. کمتر پیشنهاد بدهم؟`
-    : `Among new artists, your low ratings are mostly for ${what}. Should I suggest fewer?`;
+    ? `بیشترشان ${what} هستند. از این‌ها کمتر پیشنهاد بدهم؟`
+    : `Most of them are ${what}. Should I suggest fewer of those?`;
 }
 
 export function describeReason(reason: RecommendationReason, lang: Lang): string {

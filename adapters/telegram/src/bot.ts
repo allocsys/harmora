@@ -1,5 +1,5 @@
 import { UnknownSongError, normalizeText } from "@harmora/core";
-import type { ProxyTrait, Recommendation, RecommendationEngine, UserProfile, UserStore, RatingValue } from "@harmora/core";
+import type { ProxyLow, ProxyTrait, Recommendation, SongProblem, RecommendationEngine, UserProfile, UserStore, RatingValue } from "@harmora/core";
 import type { Button, CallbackQuery, Message, TelegramApi, TelegramUser, Update } from "./api.ts";
 import { createMenu, menuButton } from "./menu.ts";
 import { TEXT, askAbout, describeReason } from "./text.ts";
@@ -41,6 +41,36 @@ function addNames(current: readonly string[], added: readonly string[]): string[
   return [...byKey.values()].slice(-MAX_ARTISTS);
 }
 
+/** The question on a card: the songs still unanswered, what they share, and the one tapped. */
+interface Asking {
+  lows: readonly ProxyLow[];
+  trait?: ProxyTrait | undefined;
+  picked?: string | undefined;
+}
+
+/** The text and buttons the question adds to a card. */
+function question({ lows, trait, picked }: Asking, lang: Lang): { text: string; buttons: Button[][] } {
+  const t = TEXT[lang];
+  const short = (text: string) => (text.length > 40 ? `${text.slice(0, 39)}…` : text);
+  const name = ({ track }: ProxyLow) => `${short(track.title)} — ${short(track.artist)}`;
+  const skip = { text: t.skip, callback_data: "c:skip" };
+  const other = { text: t.other, callback_data: "c:other" };
+  const chosen = lows.find((low) => low.songId === picked);
+  if (chosen) {
+    return {
+      text: `${t.whatWrongWith} ${name(chosen)}`,
+      buttons: [...chosen.problems.map((p) => [{ text: t[p], callback_data: `w:${chosen.songId}:${p}` }]), [skip]],
+    };
+  }
+  const list = lows.map((low, i) => `${i + 1}. ${name(low)} (${low.value}⭐)`).join("\n");
+  return {
+    text: `${t.lowSongs}\n${list}\n\n${trait ? askAbout(trait, lang) : t.whatWrong}`,
+    buttons: trait
+      ? (["yes", "no"] as const).map((id) => [{ text: t[id], callback_data: `c:${id}` }]).concat([[other, skip]])
+      : [...lows.map((low, i) => [{ text: `${i + 1}. ${short(low.track.title)}`, callback_data: `s:${low.songId}` }]), [other, skip]],
+  };
+}
+
 /** One batch of suggestions, browsed inside a single message. */
 interface Deck {
   readonly songs: readonly Recommendation[];
@@ -48,7 +78,7 @@ interface Deck {
   readonly lang: Lang;
   index: number;
   /** Whether the card is also asking what is wrong with the new artists. */
-  asking?: ProxyTrait | undefined;
+  asking?: Asking | undefined;
 }
 
 const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -69,23 +99,21 @@ function card(deck: Deck) {
       ? { text: t.next, callback_data: `p:${index + 1}` }
       : { text: t.more, callback_data: "go" },
   );
-  const complaints: Button[][] = deck.asking
-    ? (["yes", "no", "other"] as const).map((id) => [{ text: t[id], callback_data: `c:${id}` }])
-    : [];
+  const asked = deck.asking ? question(deck.asking, lang) : undefined;
   return {
     photo: track.artworkUrl ?? PLACEHOLDER_COVER,
     caption:
       `<b>${escapeHtml(track.title)}</b>\n${escapeHtml(track.artist)}\n\n` +
       (reason ? `<i>${escapeHtml(describeReason(reason, lang))}</i>\n` : "") +
       `${index + 1} / ${songs.length}` +
-      (deck.asking ? `\n\n${escapeHtml(askAbout(deck.asking, lang))}` : ""),
+      (asked ? `\n\n${escapeHtml(asked.text)}` : ""),
     parse_mode: "HTML",
     reply_markup: {
       inline_keyboard: [
         [{ text: t.listen, url: `https://www.youtube.com/results?search_query=${query}` }],
         [1, 2, 3, 4, 5].map((n) => ({ text: rated === n ? `✅ ${n}` : `${n}⭐`, callback_data: `r:${song.songId}:${n}` })),
         nav,
-        ...complaints,
+        ...(asked?.buttons ?? []),
       ],
     },
   };
@@ -331,19 +359,47 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
       return;
     }
 
-    const reply = /^c:(yes|no|other)$/.exec(data)?.[1];
-    if (reply !== undefined) {
+    const reply = /^c:(yes|no|other|skip)$/.exec(data)?.[1];
+    const tapped = /^s:([\w-]+)$/.exec(data)?.[1];
+    const problem = /^w:([\w-]+):(singer|style|language|song)$/.exec(data);
+    if (reply !== undefined || tapped !== undefined || problem) {
       const profile = await findProfile(query.from);
       if (!profile) return void (await answer());
-      if (reply !== "other") await engine.answerProxyFeedback(profile.userId, reply === "yes");
-      await answer(t.complaintSaved);
+      const asking = deck?.asking;
+      let done = false;
+      if (tapped !== undefined) {
+        await answer();
+        if (asking) asking.picked = tapped;
+      } else if (problem) {
+        const id = problem[1]!;
+        await engine.answerProxySong(profile.userId, id, problem[2] as SongProblem);
+        await answer(t.complaintSaved);
+        if (asking) {
+          asking.lows = asking.lows.filter((low) => low.songId !== id);
+          asking.picked = undefined;
+          done = asking.lows.length === 0;
+        }
+      } else if (reply === "yes" || reply === "no") {
+        await engine.answerProxyTrait(profile.userId, reply === "yes");
+        await answer(t.complaintSaved);
+        // After a no, the songs are asked about one by one.
+        if (asking) asking.trait = undefined;
+        done = reply === "yes";
+      } else if (reply === "skip" && asking?.picked !== undefined) {
+        await answer();
+        asking.picked = undefined;
+      } else {
+        await engine.skipProxyQuestion(profile.userId);
+        await answer();
+        done = true;
+      }
       if (reply === "other" && chatId !== undefined) {
         menu.forget(query.from);
         awaitingNote.add(query.from.id);
         await send(chatId, t.askNote);
       } else awaitingNote.delete(query.from.id);
       if (chatId === undefined || messageId === undefined || !deck) return;
-      deck.asking = undefined;
+      if (done) deck.asking = undefined;
       return showCard(chatId, messageId, deck);
     }
 
@@ -363,12 +419,15 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
     deck.ratings.set(match[1], value);
     // Rating a song moves on to the next one.
     if (deck.songs[deck.index]?.songId === match[1] && deck.index < deck.songs.length - 1) deck.index++;
-    // The engine says when new artists keep getting low ratings; the question goes on the card.
-    const { trait } = await engine.proxyFeedback(userId);
-    deck.asking = trait;
+    // The engine says when enough new songs were rated low; the question goes on the card.
+    const { due, lows, trait } = await engine.proxyFeedback(userId);
+    // An unanswered question stays on the card until a newer one replaces it.
+    if (due) deck.asking = { lows, trait };
     await showCard(chatId, messageId, deck);
     // Recorded only after the question was shown, so a failed edit asks again later.
-    if (trait) await engine.askedProxyQuestion(userId, trait);
+    if (due) {
+      await engine.askedProxyQuestion(userId, { songIds: lows.map((l) => l.songId), ...(trait ? { trait } : {}) });
+    }
   }
 
   async function handle(update: Update, release: () => void): Promise<void> {

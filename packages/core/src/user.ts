@@ -16,11 +16,20 @@ export type ProxyAnswer = { readonly at: number } & (
   | { readonly complaint: ProxyComplaint }
 );
 
+/** What is being asked: the low-rated songs still unanswered, and what they share, if anything. */
+export interface ProxyQuestion {
+  readonly songIds: readonly string[];
+  readonly trait?: ProxyTrait;
+}
+
+/** What was wrong with one song: its singer, its style, its language, or nothing beyond the song. */
+export type SongProblem = "singer" | "style" | "language" | "song";
+
 /** Kept by the engine: when the listener was last asked about proxy suggestions, and what they answered. */
 export interface ProxyFeedback {
   readonly askedAt: number;
-  /** The trait asked about, until it is answered. */
-  readonly pending?: ProxyTrait;
+  /** The question waiting for an answer. */
+  readonly pending?: ProxyQuestion;
   /** Missing on profiles saved before answers faded; their old complaints are ignored. */
   readonly answers?: readonly ProxyAnswer[];
   /** The listener's latest answer in their own words. */
@@ -65,6 +74,8 @@ export interface StoredSong {
 export interface StoredRating extends StoredSong {
   readonly value: RatingValue;
   readonly ratedAt: number;
+  /** The listener said the problem was only this song, so it says nothing about the artist or tags. */
+  readonly onlySong?: boolean;
 }
 
 export interface RatingFilter {

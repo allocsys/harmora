@@ -97,6 +97,9 @@ test(`${kind}: saves, replaces and reads back songs and ratings`, async () => {
     { songId: "s", track: persian, value: 5, ratedAt: 1_800_000_000_000 },
   ]);
 
+  await store.saveRating("u1", { songId: "s", track, value: 1, ratedAt: 2, onlySong: true });
+  assert.equal((await store.listRatings("u1"))[0]?.onlySong, true);
+
   await assert.rejects(() => store.saveSongs("nobody", [{ songId: "s", track }]), /Unknown user/);
   await assert.rejects(() => store.saveRating("nobody", { songId: "s", track, value: 1, ratedAt: 1 }), /Unknown user/);
 });
