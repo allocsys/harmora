@@ -254,7 +254,7 @@ test("the taste menu adds and removes artists, genres, regions and liked songs",
 });
 
 test("the taste menu lists avoided artists and lets one be allowed again", async () => {
-  const { sent, say, press, profile, texts } = setup();
+  const { sent, say, press, profile } = setup();
   const buttons = () => sent.at(-1)!.params.reply_markup.inline_keyboard.flat() as { text: string; callback_data: string }[];
   const tap = (label: RegExp) => press(buttons().find((b) => label.test(b.text))!.callback_data);
 
@@ -272,7 +272,6 @@ test("the taste menu lists avoided artists and lets one be allowed again", async
   await tap(/Cousin/);
   assert.deepEqual((await profile())?.avoidArtists, ["Ebi"]);
   assert.ok(!buttons().some((b) => b.text === "❌ Cousin") && buttons().some((b) => b.text === "❌ Ebi"));
-  void texts;
 });
 
 test("retries when Telegram asks to wait, and never resends a message that may have arrived", async () => {
