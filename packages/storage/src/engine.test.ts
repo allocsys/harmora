@@ -411,6 +411,18 @@ test("a known song is not suggested again, and more like a song stays close to i
   assert.ok((await titles()).includes(song!.track.title));
 });
 
+test("exploring a country deals only its chart, even outside strict languages", async () => {
+  const provider: Provider = {
+    id: "tour",
+    artistTopTracks: async (artist) => [t(artist, "usual")],
+    chartsByCountry: async (country) => [{ ...t(`${country} act`, `${country} song`), language: "tr" }],
+  };
+  const { engine } = setup(provider);
+  const { userId } = await engine.createProfile({ favoriteArtists: ["Fav"], languages: ["fa"], strictLanguage: true });
+  const { songs } = await engine.recommend(userId, { count: 8, chart: "tr" });
+  assert.deepEqual(songs.map((s) => s.track.title), ["TR song"]);
+});
+
 test("songs from the chosen decades rank higher", async () => {
   const provider: Provider = {
     id: "years",

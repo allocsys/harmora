@@ -158,6 +158,34 @@ test("a brand-new listener can start with a blind set", async () => {
   assert.match(sent.find((s) => s.method === "sendPhoto")!.params.caption, /Mystery song/);
 });
 
+test("a brand-new listener can explore a country's chart from the menu", async () => {
+  const sent: { method: string; params: Record<string, any> }[] = [];
+  const registry = new ProviderRegistry();
+  registry.register({ ...provider, chartsByCountry: async () => [{ title: "Sarki", artist: "Act", tags: [], externalIds: {} }] });
+  const store = new InMemoryUserStore();
+  const dispatch = createBot({
+    api: async (method, params = {}) => {
+      sent.push({ method, params });
+      return { message_id: 100 };
+    },
+    engine: new RecommendationEngine({ registry, store, random: () => 0 }),
+    store,
+    log: () => {},
+  });
+  const press = (data: string) =>
+    dispatch({
+      update_id: 1,
+      callback_query: { id: "cb", from: { id: 7 }, data, message: { message_id: 100, chat: { id: 7, type: "private" } } },
+    });
+  await press("m:look");
+  const buttons = sent.at(-1)!.params.reply_markup.inline_keyboard.flat();
+  assert.ok(buttons.some((b: any) => b.callback_data === "rg:TR"));
+  await press("rg:TR");
+  const card = sent.find((s) => s.method === "sendPhoto")!.params;
+  assert.match(card.caption, /Sarki[\s\S]*popular in Turkey|Sarki[\s\S]*popular in Türkiye/);
+  assert.ok(JSON.stringify(card.reply_markup).includes('"rg:TR"'));
+});
+
 test("a cover Telegram cannot load is replaced by the placeholder", async () => {
   const covered: Provider = {
     ...provider,
@@ -1212,7 +1240,7 @@ test("the menu's sub-menus cover what the commands did", async () => {
   await say("/menu");
   assert.deepEqual(data(), ["go", "m:md", "m:p", "m:m", "m:o"]);
   await press("m:p");
-  assert.deepEqual(data(), ["cal", "battle", "blind", "m:home"]);
+  assert.deepEqual(data(), ["cal", "battle", "blind", "m:look", "m:home"]);
   await press("m:v:0");
   assert.ok(data().includes("m:vadd") && data().includes("m:m"));
   await press("m:vadd");
