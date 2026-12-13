@@ -18,6 +18,8 @@ const MAX_DECKS = 500;
 const MAX_SEARCHES = 10;
 const SEARCH_WINDOW_MS = 60_000;
 const MAX_ARTISTS = 50;
+/** The same cap the menu uses for liked songs. */
+const MAX_SONGS = 100;
 const MAX_NAME_LENGTH = 100;
 /** Shown for songs without a cover, so every card is a photo and keeps its size. */
 const PLACEHOLDER_COVER = "https://raw.githubusercontent.com/allocsys/harmora/main/adapters/telegram/assets/cover.png";
@@ -352,7 +354,7 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     );
     if (!known) {
       await engine.updateProfile(profile.userId, {
-        favoriteTracks: [...profile.favoriteTracks, track].slice(-MAX_ARTISTS),
+        favoriteTracks: [...profile.favoriteTracks, track].slice(-MAX_SONGS),
       });
     }
     await send(chatId, `${t.seeded} ${track.artist} - ${track.title}`, [
@@ -419,7 +421,7 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
       const profile = await ensureProfile(user);
       const favoriteArtists = addNames(profile.favoriteArtists, artists);
       await engine.updateProfile(profile.userId, { favoriteArtists });
-      await send(chatId, `${t.imported} ${favoriteArtists.length}`, [
+      await send(chatId, `${t.imported} ${new Set(artists.map(normalizeText)).size}`, [
         [{ text: t.suggestButton, callback_data: "go" }],
         [{ text: t.calibrateButton, callback_data: "cal" }],
         [menuButton(lang)],

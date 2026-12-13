@@ -6,6 +6,7 @@ import { InMemoryUserStore } from "@harmora/storage";
 import type { Update } from "./api.ts";
 import { createTelegramApi } from "./api.ts";
 import { createBot } from "./bot.ts";
+import { seedFromLink } from "./seed.ts";
 import { createHttpServer } from "./server.ts";
 
 const provider: Provider = {
@@ -582,4 +583,33 @@ test("a taste check works for a brand-new English user with nothing set", async 
     card.params.reply_markup.inline_keyboard[1].map((b: any) => b.text),
     ["👎", "⏭", "👍"],
   );
+});
+
+test("song links: Spotify takes the artist from the page, YouTube drops '- Topic', liked songs aren't cut at 50", async () => {
+  const page = (content: string) => new Response(`<meta property="og:description" content="${content}" />`);
+  const fakeFetch = (async (input: string | URL) => {
+    const url = String(input);
+    if (url.startsWith("https://open.spotify.com/oembed")) return Response.json({ title: "Talagh - Remastered" });
+    if (url.startsWith("https://open.spotify.com/track/")) return page("Googoosh · Do Panjereh · Song · 1972");
+    return Response.json({ title: "Khalij", author_name: "Ebi - Topic" });
+  }) as typeof fetch;
+  const fromSpotify = await seedFromLink("https://open.spotify.com/intl-de/track/abc123?si=x", fakeFetch);
+  assert.deepEqual(fromSpotify, { artist: "Googoosh", title: "Talagh - Remastered" });
+  assert.deepEqual(await seedFromLink("https://music.youtube.com/watch?v=abc", fakeFetch), { artist: "Ebi", title: "Khalij" });
+
+  const registry = new ProviderRegistry();
+  const store = new InMemoryUserStore();
+  const engine = new RecommendationEngine({ registry, store, random: () => 0 });
+  const dispatch = createBot({ api: async () => ({ message_id: 1 }), engine, store, log: () => {} });
+  const from = { id: 7 };
+  const chat = { id: 7, type: "private" };
+  const send = (id: number) =>
+    dispatch({ update_id: id, message: { message_id: id, from, chat, audio: { performer: "A", title: `t${id}` } } });
+  await send(1);
+  const userId = (await store.findUserByAccount("telegram", "7"))!;
+  await engine.updateProfile(userId, {
+    favoriteTracks: Array.from({ length: 60 }, (_, i) => ({ artist: "B", title: `s${i}` })),
+  });
+  await send(2);
+  assert.equal((await store.getProfile(userId))!.favoriteTracks.length, 61);
 });

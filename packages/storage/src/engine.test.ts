@@ -493,3 +493,29 @@ test("a typed alias is right as typed, and calibration works from nothing", asyn
   assert.equal(songs.length, 5);
   assert.equal(new Set(songs.map((s) => s.track.artist)).size, 5);
 });
+
+test("a slow catalogue doesn't cost a name check the fast one's answer", async () => {
+  const registry = new ProviderRegistry();
+  registry.register({ id: "fast", searchArtists: async () => [{ name: "Ebi", tags: [], externalIds: {} }] });
+  registry.register({ id: "slow", searchArtists: () => new Promise(() => {}) });
+  const { items } = await registry.querySearchArtists("Ebl", 3, 20);
+  assert.deepEqual(items.map((a) => a.name), ["Ebi"]);
+});
+
+test("a taste check falls back to Persian styles when the region has no chart", async () => {
+  const asked: string[] = [];
+  const registry = new ProviderRegistry();
+  registry.register({
+    id: "tags",
+    chartsByCountry: async () => [],
+    tracksByTag: async (tag) => {
+      asked.push(tag);
+      return [{ title: `${tag} song`, artist: `${tag} act`, tags: [tag], externalIds: {} }];
+    },
+  });
+  const engine = new RecommendationEngine({ registry, store: new InMemoryUserStore(), random: () => 0 });
+  const { userId } = await engine.createProfile({ country: "IR", languages: ["fa"] });
+  const { songs } = await engine.recommend(userId, { count: 5, calibration: true });
+  assert.ok(asked.includes("persian pop"));
+  assert.equal(songs.length, 5);
+});

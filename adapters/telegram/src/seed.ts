@@ -18,6 +18,28 @@ function str(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
 }
 
+const ENTITIES: Record<string, string> = { amp: "&", quot: '"', "#39": "'", "#x27": "'", lt: "<", gt: ">" };
+
+function metaContent(html: string, key: string): string | undefined {
+  const tag = new RegExp(`<meta[^>]*(?:name|property)="${key}"[^>]*>`, "i").exec(html)?.[0];
+  const value = tag === undefined ? undefined : /content="([^"]*)"/i.exec(tag)?.[1];
+  return str(value?.replace(/&(amp|quot|#39|#x27|lt|gt);/g, (_, name: string) => ENTITIES[name]!));
+}
+
+/** Spotify's oEmbed names only the song, so the artist is read from the track page's meta tags. */
+async function spotifyArtist(doFetch: typeof fetch, path: string): Promise<string | undefined> {
+  const track = /\/track\/([A-Za-z0-9]+)/.exec(path)?.[1];
+  if (track === undefined) return undefined;
+  const response = await doFetch(`https://open.spotify.com/track/${track}`, { signal: AbortSignal.timeout(5_000) });
+  if (!response.ok) return undefined;
+  const html = await response.text();
+  const named = metaContent(html, "music:musician_description");
+  if (named !== undefined) return named;
+  // "Artist · Album · Song · 2020", sometimes after "Listen to X on Spotify. ".
+  const description = metaContent(html, "og:description")?.replace(/^Listen to .*? on Spotify\.\s*/i, "");
+  return description?.includes(" · ") ? str(description.split(" · ")[0]) : undefined;
+}
+
 async function getJson(doFetch: typeof fetch, url: string): Promise<unknown> {
   const response = await doFetch(url, { signal: AbortSignal.timeout(5_000) });
   if (!response.ok) return undefined;
@@ -73,10 +95,15 @@ export async function seedFromLink(text: string, doFetch: typeof fetch): Promise
     const body = await getJson(doFetch, oembed);
     const title = isRecord(body) ? str(body.title) : undefined;
     if (title === undefined) return undefined;
+    if (host === "open.spotify.com") {
+      // A Spotify title is the song alone, even when it has a dash ("Song - Remastered").
+      const artist = await spotifyArtist(doFetch, url.pathname);
+      return artist !== undefined ? { artist, title } : undefined;
+    }
     const split = splitArtistTitle(title);
     if (split) return split;
-    // Spotify titles are the song alone; the author is the artist.
-    const author = isRecord(body) ? str(body.author_name) : undefined;
+    // Without "Artist - Title", the channel is the artist: YouTube names them "X - Topic" or "XVEVO".
+    const author = isRecord(body) ? str(str(body.author_name)?.replace(/\s*-\s*Topic$|VEVO$/i, "")) : undefined;
     return author !== undefined ? { artist: author, title } : undefined;
   } catch {
     return undefined;

@@ -9,9 +9,11 @@ import type { RatingValue, RecommendationGroup, Track, TrackRef, UserId } from "
 import type { Adventure, Popularity, ProfileInput, ProxyAnswer, ProxyComplaint, ProxyQuestion, ProxyTrait, SongProblem, StoredRating, UserProfile, UserStore } from "./user.ts";
 
 const PER_SOURCE_LIMIT = 30;
+const MIN_CALIBRATION_POOL = 5;
 const MAX_NAME_SUGGESTIONS = 3;
 /** Styles a taste check spreads across when the listener has given nothing yet. */
 const CALIBRATION_TAGS = ["pop", "rock", "electronic", "hip hop", "jazz"] as const;
+const PERSIAN_CALIBRATION_TAGS = ["persian pop", "persian traditional", "pop", "rock", "electronic"] as const;
 /** A name check happens while the listener waits for a reply. */
 const NAME_LOOKUP_MS = 5_000;
 const MAX_SEED_TRACKS = 5;
@@ -307,8 +309,7 @@ export class RecommendationEngine {
    */
   async matchArtist(name: string): Promise<{ readonly exact?: string; readonly suggestions: readonly string[] }> {
     const key = normalizeText(name);
-    const result = await within(this.#registry.querySearchArtists(name, MAX_NAME_SUGGESTIONS), NAME_LOOKUP_MS);
-    const found = result?.items ?? [];
+    const { items: found } = await this.#registry.querySearchArtists(name, MAX_NAME_SUGGESTIONS, NAME_LOOKUP_MS);
     const exact = found.find((a) => normalizeText(a.name) === key)?.name;
     if (exact !== undefined) return { exact, suggestions: [] };
     // The typed name is a known alias (e.g. the Persian spelling): it is right as typed.
@@ -866,12 +867,14 @@ export class RecommendationEngine {
       fetch("country-chart", { kind: "country-chart", country }, registry.queryTracks("chartsByCountry", country, PER_SOURCE_LIMIT));
     }
 
-    // A taste check for someone with nothing set yet: spread across styles.
-    if (calibration && tasks.length === 0) {
-      for (const tag of CALIBRATION_TAGS) fetch("tag", { kind: "tag", tag }, byTag(tag));
-    }
-
     await Promise.all(tasks);
+
+    // A taste check with too little to go on (nothing set, or a region without a chart): spread across styles.
+    if (calibration && pool.size < MIN_CALIBRATION_POOL) {
+      const spread = profile.languages.includes("fa") ? PERSIAN_CALIBRATION_TAGS : CALIBRATION_TAGS;
+      for (const tag of spread) fetch("tag", { kind: "tag", tag }, byTag(tag));
+      await Promise.all(tasks);
+    }
     return { pool, proxySupport, failures };
   }
 }
