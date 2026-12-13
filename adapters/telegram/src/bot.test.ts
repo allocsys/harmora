@@ -74,6 +74,29 @@ test("onboards, saves favorites, suggests songs and records a rating", async () 
   assert.match(texts().at(-1)!, /no longer know/);
 });
 
+test("low ratings on new artists ask once what is wrong and keep the answer", async () => {
+  const { sent, say, press, profile, store } = setup();
+  await say("Googoosh");
+  const userId = (await profile())!.userId;
+  // Proxy songs are stored directly: the fake provider is too small to supply six.
+  const songs = [1, 2, 3, 4, 5, 6, 7].map((n) => ({
+    songId: `p${n}`,
+    track: { title: `t${n}`, artist: `a${n}`, tags: ["pop"], externalIds: {} },
+    group: "proxy" as const,
+  }));
+  await store.saveSongs(userId, songs);
+  const asked = () => sent.filter((s) => /What's wrong/.test(String(s.params.text)));
+  for (const { songId } of songs.slice(0, 5)) await press(`r:${songId}:1`);
+  assert.equal(asked().length, 0);
+  await press("r:p6:1");
+  await press("r:p7:1");
+  assert.equal(asked().length, 1);
+  const data = asked()[0]!.params.reply_markup.inline_keyboard.map((row: any) => row[0].callback_data);
+  assert.ok(data.includes("c:wrong-era"));
+  await press("c:wrong-era");
+  assert.deepEqual((await profile())?.proxyFeedback?.complaints, ["wrong-era"]);
+});
+
 test("avoid, country and delete change the stored profile", async () => {
   const { say, profile } = setup();
   await say("/avoid Cousin");
