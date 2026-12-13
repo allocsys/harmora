@@ -31,6 +31,6 @@ export type {
   UserProfile,
   UserStore,
 } from "./user.ts";
-export type { ProxyFeedbackState } from "./engine.ts";
+export type { LikedSong, ProxyFeedbackState } from "./engine.ts";
 export { withCache } from "./cache.ts";
 export type { CacheOptions } from "./cache.ts";

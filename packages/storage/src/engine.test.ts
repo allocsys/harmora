@@ -244,3 +244,17 @@ test("happy proxy ratings never trigger the question", async () => {
   assert.equal(state.due, false);
   assert.equal(state.average, 5);
 });
+
+test("picked genres and every chosen region are fetched", async () => {
+  const asked: string[] = [];
+  const registry = new ProviderRegistry();
+  registry.register({
+    id: "spy",
+    tracksByTag: async (tag) => (asked.push(`tag:${tag}`), []),
+    chartsByCountry: async (country) => (asked.push(`chart:${country}`), []),
+  });
+  const engine = new RecommendationEngine({ registry, store: new InMemoryUserStore() });
+  const { userId } = await engine.createProfile({ country: "de", regions: ["IR", "DE"], genres: ["Jazz", "rock"] });
+  await engine.recommend(userId, { count: 8 });
+  assert.deepEqual(asked.sort(), ["chart:DE", "chart:IR", "tag:jazz", "tag:rock"]);
+});
