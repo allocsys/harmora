@@ -478,6 +478,22 @@ test("picked genres and every chosen region are fetched", async () => {
   assert.deepEqual(asked.sort(), ["chart:DE", "chart:IR", "tag:jazz", "tag:rock"]);
 });
 
+test("songs from a picked genre count as proxies, so they get a real share of the batch", async () => {
+  const provider: Provider = {
+    id: "genre",
+    tracksByTag: async (tag) => [1, 2, 3, 4].map((n) => t(`${tag} act ${n}`, `${tag} song ${n}`, [tag])),
+  } as Provider;
+  const { engine } = setup(provider);
+  const { userId } = await engine.createProfile({ genres: ["jazz"] });
+  const { songs } = await engine.recommend(userId, { count: 8 });
+  assert.ok(songs.length > 0);
+  assert.ok(songs.every((s) => s.group === "proxy"), "picked-genre songs are proxies, not wildcards");
+
+  const other = await engine.createProfile({});
+  const plain = await engine.recommend(other.userId, { count: 8, mood: "calm" });
+  assert.ok(plain.songs.every((s) => s.group === "wildcard"), "a mood alone is still a wildcard");
+});
+
 test("a typed alias is right as typed, and calibration works from nothing", async () => {
   const provider: Provider = {
     id: "alias",

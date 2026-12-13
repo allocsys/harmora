@@ -446,6 +446,7 @@ export class RecommendationEngine {
     }
 
     const muted = new Set(profile.mutedTags ?? []);
+    const pickedGenres = new Set((profile.genres ?? []).map(normalizeText));
     const scored: Recommendation[] = [];
     for (const item of pool.values()) {
       const id = songId(item.track);
@@ -455,8 +456,16 @@ export class RecommendationEngine {
       if (profile.strictLanguage && profile.languages.length > 0 && !languageAllowed(item.track, profile.languages)) continue;
       if (profile.hideExplicit && item.track.explicit === true) continue;
       if (muted.size > 0 && item.track.tags.some((tag) => muted.has(normalizeText(tag)))) continue;
+      // A song from a genre the listener picked is a new artist in their taste, not a random stab.
+      const inPickedGenre =
+        pickedGenres.size > 0 &&
+        [...item.reasons.values()].some((r) => r.kind === "tag" && pickedGenres.has(normalizeText(r.tag)));
       const group: RecommendationGroup =
-        liking > 0 ? "favorite" : item.sources.has("similar-artist") || item.sources.has("similar-track") ? "proxy" : "wildcard";
+        liking > 0
+          ? "favorite"
+          : item.sources.has("similar-artist") || item.sources.has("similar-track") || inPickedGenre
+            ? "proxy"
+            : "wildcard";
       const score = scoreTrack(
         {
           track: item.track,
