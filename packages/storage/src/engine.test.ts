@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ProviderRegistry, RecommendationEngine, UnknownSongError, UnknownUserError, activeAnswers, buildTaste } from "@harmora/core";
+import { ProviderRegistry, RecommendationEngine, UnknownSongError, UnknownUserError, activeAnswers, buildTaste, songId } from "@harmora/core";
 import type { Provider, Track } from "@harmora/core";
 import { InMemoryUserStore } from "./index.ts";
 
@@ -699,4 +699,28 @@ test("the bubble score is higher for a taste spread over many styles and artists
   assert.equal(low.top.share, 100);
   assert.equal(high.styles, 6);
   assert.equal(high.artists, 6);
+});
+
+test("collections sort liked songs into new artists, named but unrated, and hidden gems", async () => {
+  const { engine, store } = setup(fake);
+  const { userId } = await engine.createProfile({
+    favoriteArtists: ["Fav"],
+    favoriteTracks: [
+      { artist: "Named", title: "Never rated" },
+      { artist: "Named", title: "Rated later" },
+    ],
+  });
+  const gem = { ...t("Rare", "gem"), popularity: 0.1 };
+  const hit = { ...t("Big", "hit"), popularity: 0.9 };
+  await store.saveRating(userId, { songId: "a", track: t("New", "found"), value: 5, ratedAt: 2, group: "proxy" });
+  await store.saveRating(userId, { songId: "b", track: gem, value: 4, ratedAt: 3 });
+  await store.saveRating(userId, { songId: "c", track: hit, value: 5, ratedAt: 4, group: "proxy" });
+  await store.saveRating(userId, { songId: "d", track: gem, value: 2, ratedAt: 5, group: "proxy" });
+  await store.saveRating(userId, { songId: songId({ artist: "Named", title: "Rated later" }), track: t("Named", "Rated later"), value: 3, ratedAt: 6 });
+
+  const { newArtists, unrated, gems } = await engine.collections(userId);
+  assert.deepEqual(newArtists.map((s) => s.songId), ["c", "a"], "newest first, only 4-5 stars");
+  assert.deepEqual(unrated.map((s) => s.track.title), ["Never rated"]);
+  assert.deepEqual(gems.map((s) => s.songId), ["b"], "a low rating or a hit is not a gem");
+  await assert.rejects(engine.collections("nobody"), UnknownUserError);
 });

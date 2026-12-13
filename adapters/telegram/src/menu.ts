@@ -90,6 +90,13 @@ const en = {
   badAge: "Please send a number between 10 and 100.",
   clearAge: "Clear my age",
   learned: "🧠 What I learned",
+  collections: "📚 Collections",
+  collectionsHome: "Your songs, sorted from your ratings.",
+  colNew: "🌱 New artists I loved",
+  colUnrated: "📌 Named, not rated yet",
+  colGems: "💎 Hidden gems I loved",
+  exportButton: "📤 Export",
+  more: "…and {n} more. Export sends them all.",
   bubble: "🫧 Bubble score",
   bubbleLabels: "Narrow|Balanced|Wide",
   bubbleText:
@@ -163,6 +170,13 @@ const fa: typeof en = {
   badAge: "لطفاً عددی بین ۱۰ و ۱۰۰ بفرست.",
   clearAge: "پاک کردن سن",
   learned: "🧠 چی یاد گرفتم",
+  collections: "📚 مجموعه‌ها",
+  collectionsHome: "آهنگ‌هایت، دسته‌بندی‌شده از روی امتیازهایت.",
+  colNew: "🌱 خواننده‌های تازه‌ای که دوست داشتم",
+  colUnrated: "📌 نام‌برده، هنوز بدون امتیاز",
+  colGems: "💎 گنج‌های کمتر شنیده‌شده‌ای که دوست داشتم",
+  exportButton: "📤 خروجی",
+  more: "…و {n} مورد دیگر. خروجی همه را می‌فرستد.",
   bubble: "🫧 حباب سلیقه",
   bubbleLabels: "تنگ|متعادل|گسترده",
   bubbleText:
@@ -253,7 +267,7 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
       buttons: [
         [{ text: t.artists, callback_data: "m:a:0" }, { text: t.songs, callback_data: "m:s:0" }],
         [{ text: t.genres, callback_data: "m:g" }, { text: t.avoided, callback_data: "m:v:0" }],
-        [{ text: TEXTS[lang].rediscoverButton, callback_data: "redisc" }],
+        [{ text: TEXTS[lang].rediscoverButton, callback_data: "redisc" }, { text: t.collections, callback_data: "m:c" }],
         [{ text: t.importButton, callback_data: "m:imp" }],
         [back(lang)],
       ],
@@ -321,7 +335,65 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
       label: `${track.artist} - ${track.title}`,
       data: `m:sx:${songId}`,
     }));
-    return list(lang, "s", TEXT[lang].songList, items, page);
+    const view = list(lang, "s", TEXT[lang].songList, items, page);
+    if (items.length === 0) return view;
+    return { ...view, buttons: [[{ text: TEXT[lang].exportButton, callback_data: "m:x:s" }], ...view.buttons] };
+  }
+
+  const COLLECTIONS = {
+    n: ["colNew", "newArtists"],
+    u: ["colUnrated", "unrated"],
+    g: ["colGems", "gems"],
+  } as const;
+  const SHOWN = 25;
+  const lineOf = ({ track }: { track: { artist: string; title: string } }) => `${track.artist} - ${track.title}`;
+
+  async function collectionsHome(lang: Lang, profile: UserProfile): Promise<Screen> {
+    const t = TEXT[lang];
+    const all = await engine.collections(profile.userId);
+    return {
+      text: t.collectionsHome,
+      buttons: [
+        ...(Object.entries(COLLECTIONS) as [keyof typeof COLLECTIONS, (typeof COLLECTIONS)[keyof typeof COLLECTIONS]][]).map(
+          ([key, [label, field]]) => [{ text: `${t[label]} (${all[field].length})`, callback_data: `m:cv:${key}` }],
+        ),
+        [back(lang, "m:m")],
+      ],
+    };
+  }
+
+  async function collection(lang: Lang, profile: UserProfile, key: string): Promise<Screen> {
+    const t = TEXT[lang];
+    const found = COLLECTIONS[key as keyof typeof COLLECTIONS];
+    if (found === undefined) return collectionsHome(lang, profile);
+    const items = (await engine.collections(profile.userId))[found[1]];
+    const shown = items.slice(0, SHOWN).map((song, i) => `${i + 1}. ${lineOf(song)}`);
+    const rest = items.length - shown.length;
+    const body = items.length === 0 ? t.empty : [...shown, ...(rest > 0 ? [t.more.replace("{n}", String(rest))] : [])].join("\n");
+    return {
+      text: `${t[found[0]]}\n\n${body}`,
+      buttons: [...(items.length > 0 ? [[{ text: t.exportButton, callback_data: `m:x:${key}` }]] : []), [back(lang, "m:c")]],
+    };
+  }
+
+  /** Telegram allows 4096 characters a message; a long list goes out in several. */
+  async function exportSongs(chatId: number, user: TelegramUser, key: string): Promise<void> {
+    const lang = langOf(user);
+    const profile = await ensureProfile(user);
+    const found = COLLECTIONS[key as keyof typeof COLLECTIONS];
+    const items = key === "s" ? await engine.likedSongs(profile.userId) : found ? (await engine.collections(profile.userId))[found[1]] : [];
+    if (items.length === 0) return void (await send(chatId, TEXT[lang].empty));
+    const chunks: string[] = [];
+    let current = "";
+    for (const line of items.map(lineOf)) {
+      if (current.length + line.length + 1 > 3500) {
+        chunks.push(current);
+        current = "";
+      }
+      current += `${current === "" ? "" : "\n"}${line}`;
+    }
+    chunks.push(current);
+    for (const chunk of chunks) await send(chatId, chunk);
   }
 
   /** Toggle buttons, two to a row. */
@@ -534,6 +606,10 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
       }
       case "bub":
         return bubble(lang, profile);
+      case "c":
+        return collectionsHome(lang, profile);
+      case "cv":
+        return collection(lang, profile, value);
       case "t":
         return steer(lang, profile);
       case "ad": {
@@ -644,6 +720,8 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
 
     async press(chatId: number, messageId: number, user: TelegramUser, data: string): Promise<void> {
       awaiting.delete(user.id);
+      // An export is new messages, so the screen it came from stays as it is.
+      if (data.startsWith("m:x:")) return exportSongs(chatId, user, data.slice(4));
       const { text, buttons } = await screen(user, data);
       await edit("editMessageText", chatId, messageId, { text, reply_markup: { inline_keyboard: buttons } });
     },
