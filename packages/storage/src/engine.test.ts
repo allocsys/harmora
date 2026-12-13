@@ -724,3 +724,24 @@ test("collections sort liked songs into new artists, named but unrated, and hidd
   assert.deepEqual(gems.map((s) => s.songId), ["b"], "a low rating or a hit is not a gem");
   await assert.rejects(engine.collections("nobody"), UnknownUserError);
 });
+
+test("a guilty pleasure stays liked but does not train taste, and can be taken back", async () => {
+  const { engine, store } = setup(catalog);
+  const { userId } = await engine.createProfile({ favoriteArtists: ["Fav"] });
+  const first = await engine.recommend(userId, { count: 20 });
+  const solo = first.songs.find((s) => s.track.artist === "Solo");
+  assert.ok(solo);
+  await engine.recordRating(userId, solo.songId, 5);
+  const taste = async () => buildTaste((await store.getProfile(userId))!, await store.listRatings(userId));
+
+  assert.ok(((await taste()).artists.get("solo") ?? 0) > 0);
+  assert.equal(await engine.setGuilty(userId, solo.songId, true), true);
+  assert.equal((await store.listRatings(userId))[0]?.guilty, true);
+  assert.equal((await taste()).artists.get("solo"), undefined);
+  assert.ok((await engine.likedSongs(userId)).some((s) => s.songId === solo.songId));
+
+  await engine.setGuilty(userId, solo.songId, false);
+  assert.equal((await store.listRatings(userId))[0]?.guilty, undefined);
+  assert.ok(((await taste()).artists.get("solo") ?? 0) > 0);
+  assert.equal(await engine.setGuilty(userId, "nope", true), undefined);
+});
