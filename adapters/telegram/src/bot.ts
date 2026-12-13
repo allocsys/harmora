@@ -48,6 +48,13 @@ export interface BotOptions {
   readonly log?: (message: string) => void;
   /** Injectable for tests; used to read pasted song links and imports. */
   readonly fetch?: typeof fetch;
+  /**
+   * Plays each song's preview under its card by itself, and takes it away when the card moves
+   * on. Off by default: it asks the data source for a link for every card that is looked at.
+   */
+  readonly autoPreview?: boolean;
+  /** How long a card must stay on a song before its preview is fetched. Default 1000 ms. */
+  readonly autoPreviewDelayMs?: number;
 }
 
 function langOf(user: TelegramUser): Lang {
@@ -238,7 +245,15 @@ export function createAllowance(
 }
 
 /** Turns Telegram updates into engine calls. Holds no music logic of its own. */
-export function createBot({ api, engine, store, log = console.error, fetch: doFetch = globalThis.fetch }: BotOptions) {
+export function createBot({
+  api,
+  engine,
+  store,
+  log = console.error,
+  fetch: doFetch = globalThis.fetch,
+  autoPreview = false,
+  autoPreviewDelayMs = 1000,
+}: BotOptions) {
   // Updates from one person run in order, so two messages can't create two profiles.
   const queues = new Map<number, Promise<void>>();
 
@@ -255,6 +270,10 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
   const previewing = new Set<number>();
   /** Fresh preview links by person and song, so repeated taps cost nothing. */
   const freshPreviews = new Map<string, { at: number; url: string; title: string; artist: string }>();
+  /** The preview audio sent under each card by itself, by card. */
+  const playing = new Map<string, { audioId: number; songId: string; hidden: boolean }>();
+  /** Previews waiting out the delay, by card. */
+  const waiting = new Map<string, { timer: ReturnType<typeof setTimeout>; songId: string; hidden: boolean }>();
   /** Running battles by message. In memory only. */
   const battles = new Map<string, Battle>();
   /** Artist names waiting for "did you mean?", by person and name. In memory only. */
@@ -290,6 +309,86 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
         reply_markup,
       }),
     );
+    syncAudio(chatId, messageId, deck);
+  }
+
+  /** Takes the preview under a card away, and cancels one that was still waiting. */
+  async function dropAudio(key: string, chatId: number): Promise<void> {
+    const pending = waiting.get(key);
+    if (pending) clearTimeout(pending.timer);
+    waiting.delete(key);
+    const audio = playing.get(key);
+    playing.delete(key);
+    if (audio) await api("deleteMessage", { chat_id: chatId, message_id: audio.audioId }).catch(() => {});
+  }
+
+  /**
+   * Keeps the preview under a card in step with the song on show: gone as soon as the song changes
+   * or is rated, and sent again once the card has stayed on the new song for a moment. Never
+   * throws or holds the card up.
+   */
+  function syncAudio(chatId: number, messageId: number, deck: Deck): void {
+    if (!autoPreview) return;
+    const key = `${chatId}:${messageId}`;
+    const song = deck.songs[deck.index];
+    if (!song) return;
+    const rated = deck.ratings.has(song.songId);
+    const hidden = deck.blind === true && !rated;
+    const wanted = song.track.previewUrl !== undefined && !rated;
+    const same = (x?: { songId: string; hidden: boolean }) => x?.songId === song.songId && x.hidden === hidden;
+    if (wanted && (same(playing.get(key)) || same(waiting.get(key)))) return;
+    void dropAudio(key, chatId)
+      .then(() => {
+        if (!wanted) return;
+        const timer = setTimeout(() => {
+          waiting.delete(key);
+          void playAudio(chatId, key, deck, song.songId, hidden).catch((error: unknown) =>
+            log(`auto preview: ${error instanceof Error ? error.message : String(error)}`),
+          );
+        }, autoPreviewDelayMs);
+        timer.unref?.();
+        waiting.set(key, { timer, songId: song.songId, hidden });
+      })
+      .catch(() => {});
+  }
+
+  /** Whether the card is still on this unrated song. */
+  const stillOn = (key: string, deck: Deck, songId: string) =>
+    decks.get(key) === deck && deck.songs[deck.index]?.songId === songId && !deck.ratings.has(songId);
+
+  async function playAudio(chatId: number, key: string, deck: Deck, songId: string, hidden: boolean): Promise<void> {
+    const current = playing.get(key);
+    if (!stillOn(key, deck, songId) || (current?.songId === songId && current.hidden === hidden)) return;
+    const userId = await store.findUserByAccount(PLATFORM, String(chatId));
+    // Same allowance as the Preview button; past it the card just stays silent.
+    if (userId === undefined || previewing.has(chatId) || !allowPreview(chatId)) return;
+    previewing.add(chatId);
+    try {
+      const found = await lookupPreview(userId, songId);
+      if (found === undefined || !stillOn(key, deck, songId)) return;
+      const t = TEXT[deck.lang];
+      const title = hidden ? t.mystery : found.title;
+      const performer = hidden ? "???" : found.artist;
+      let sent: { message_id?: number } | undefined;
+      try {
+        sent = (await api("sendAudio", { chat_id: chatId, audio: found.url, title, performer })) as { message_id?: number };
+      } catch (error) {
+        log(`preview: ${error instanceof Error ? error.message : String(error)}`);
+        sent = (await send(chatId, `${hidden ? title : `${title} — ${performer}`}\n${found.url}`)) as { message_id?: number };
+      }
+      if (sent?.message_id === undefined) return;
+      // The card may have moved on while the audio was being sent.
+      if (!stillOn(key, deck, songId)) {
+        await api("deleteMessage", { chat_id: chatId, message_id: sent.message_id }).catch(() => {});
+        return;
+      }
+      // Two overlapping lookups must not leave two audios under one card.
+      const old = playing.get(key);
+      if (old) await api("deleteMessage", { chat_id: chatId, message_id: old.audioId }).catch(() => {});
+      playing.set(key, { audioId: sent.message_id, songId, hidden });
+    } finally {
+      previewing.delete(chatId);
+    }
   }
 
   const send = (chatId: number, text: string, buttons?: Button[][]) =>
@@ -469,6 +568,7 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     if (decks.size >= MAX_DECKS) decks.delete(decks.keys().next().value!);
     decks.set(`${chatId}:${sent.message_id}`, deck);
     await api("deleteMessage", { chat_id: chatId, message_id: messageId }).catch(() => {});
+    syncAudio(chatId, sent.message_id, deck);
   }
 
   async function showBattle(chatId: number, messageId: number, battle: Battle): Promise<void> {
@@ -530,6 +630,22 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
   }
 
   /** Sends a preview as audio in the chat, from a link fetched just now. */
+  /** A fresh preview link for a song, reusing one found within the last minute. */
+  async function lookupPreview(userId: string, id: string) {
+    const key = `${userId}:${id}`;
+    let preview = freshPreviews.get(key);
+    if (preview === undefined || Date.now() - preview.at >= PREVIEW_REUSE_MS) {
+      freshPreviews.delete(key);
+      const found = await engine.previewFor(userId, id);
+      preview = found && { ...found, at: Date.now() };
+      if (preview !== undefined) {
+        if (freshPreviews.size >= MAX_DECKS) freshPreviews.delete(freshPreviews.keys().next().value!);
+        freshPreviews.set(key, preview);
+      }
+    }
+    return preview;
+  }
+
   async function onPreview(query: CallbackQuery, id: string, release: () => void, hidden: boolean): Promise<void> {
     const t = TEXT[langOf(query.from)];
     const chatId = query.message?.chat.id;
@@ -543,21 +659,12 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     try {
       // Looking the link up can take a moment; the person's other taps needn't wait.
       release();
-      const key = `${userId}:${id}`;
-      let preview = freshPreviews.get(key);
-      if (preview === undefined || Date.now() - preview.at >= PREVIEW_REUSE_MS) {
-        freshPreviews.delete(key);
-        try {
-          const found = await engine.previewFor(userId, id);
-          preview = found && { ...found, at: Date.now() };
-        } catch (error) {
-          if (!(error instanceof UnknownSongError)) throw error;
-          return void (await answer(t.expired));
-        }
-        if (preview !== undefined) {
-          if (freshPreviews.size >= MAX_DECKS) freshPreviews.delete(freshPreviews.keys().next().value!);
-          freshPreviews.set(key, preview);
-        }
+      let preview;
+      try {
+        preview = await lookupPreview(userId, id);
+      } catch (error) {
+        if (!(error instanceof UnknownSongError)) throw error;
+        return void (await answer(t.expired));
       }
       if (preview === undefined) return void (await answer(t.noPreview));
       await answer();

@@ -36,7 +36,7 @@ Get a token from @BotFather, then:
 TELEGRAM_BOT_TOKEN=... pnpm --filter @harmora/telegram start
 ```
 
-Without `WEBHOOK_URL` it polls, which suits local use. `DATABASE_URL` (Postgres) keeps data across restarts. All settings are listed in `adapters/telegram/src/main.ts`.
+Without `WEBHOOK_URL` it polls, which suits local use. `DATABASE_URL` (Postgres) keeps data across restarts. `AUTO_PREVIEW=1` plays each song's 30 second preview under its card by itself and removes it when the card moves on or the song is rated; it is off by default because every card looked at costs a preview lookup. All settings are listed in `adapters/telegram/src/main.ts`.
 
 ### Deploy
 
