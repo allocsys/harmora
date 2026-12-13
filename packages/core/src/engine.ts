@@ -17,6 +17,14 @@ const MAX_REGIONS = 4;
 const MAX_PER_ARTIST = 2;
 const MAX_COUNT = 50;
 const MAX_PROXY_ARTISTS = 8;
+const MAX_NOTE_LENGTH = 300;
+/** Phrases in a typed answer that mean one of the known complaints (English and Persian). */
+const NOTE_PATTERNS: readonly (readonly [ProxyComplaint, RegExp])[] = [
+  ["wrong-language", /language|persian|farsi|english|زبان|فارسی|انگلیسی/i],
+  ["wrong-era", /too (old|new)|\b(older|newer)\b|قدیمی|خیلی جدید/i],
+  ["already-known", /already (know|heard)|می‌?شناسم|تکراری/i],
+  ["too-different", /different|not my (style|taste)|سلیقه|فرق/i],
+];
 /** A listener whose taste on an artist is this low or lower never sees that artist again. */
 const REJECTED_TASTE = -1;
 /** Proxy ratings needed, and the average at or below which the listener is asked what is wrong. */
@@ -347,12 +355,17 @@ export class RecommendationEngine {
    * no complaint when the question is shown, so it is not asked again, and
    * again with the complaint once they choose. Complaints change the ranking.
    */
-  async answerProxyFeedback(userId: UserId, complaint?: ProxyComplaint): Promise<void> {
+  async answerProxyFeedback(userId: UserId, complaint?: ProxyComplaint, note?: string): Promise<void> {
     const profile = await this.#profile(userId);
     const complaints = new Set(profile.proxyFeedback?.complaints ?? []);
     if (complaint !== undefined) complaints.add(complaint);
+    const words = note?.trim().slice(0, MAX_NOTE_LENGTH) || undefined;
+    for (const [meant, pattern] of NOTE_PATTERNS) if (words !== undefined && pattern.test(words)) complaints.add(meant);
+    const kept = words ?? profile.proxyFeedback?.note;
     const previous = profile.proxyFeedback?.askedAt ?? Number.NEGATIVE_INFINITY;
-    await this.updateProfile(userId, { proxyFeedback: { askedAt: Math.max(this.#now(), previous), complaints: [...complaints] } });
+    await this.updateProfile(userId, {
+      proxyFeedback: { askedAt: Math.max(this.#now(), previous), complaints: [...complaints], ...(kept !== undefined ? { note: kept } : {}) },
+    });
   }
 
   /** Songs the listener likes: the ones they named, then those rated 4 or 5, newest first. */

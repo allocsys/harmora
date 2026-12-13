@@ -12,6 +12,8 @@ const DEFAULT_RETRY_DELAY_MS = 2000;
 const MAX_RETRY_DELAY_MS = 10_000;
 const MAX_LIMIT = 100;
 const ARTIST_MATCHES = 10;
+/** Artists asked about in one request when several are waiting. */
+const ARTIST_BATCH = 8;
 /** Placeholder "countries" MusicBrainz uses for worldwide, Europe and unknown. */
 const NON_COUNTRIES = new Set(["XW", "XE", "XU"]);
 
@@ -212,15 +214,22 @@ export function createMusicBrainzProvider(options: MusicBrainzOptions): Provider
     return mine;
   }
 
-  async function searchEntity(entity: "artist" | "recording", query: string, limit: number): Promise<unknown> {
+  /** `request` is read once it is this call's turn, so it can gather what queued up meanwhile. */
+  async function searchEntity(
+    entity: "artist" | "recording",
+    request: () => { query: string; limit: number },
+  ): Promise<unknown> {
     const url = new URL(entity, baseUrl);
-    url.searchParams.set("query", query);
-    url.searchParams.set("limit", String(limit));
-    url.searchParams.set("fmt", "json");
 
     let response: Response;
     for (let attempt = 0; ; attempt++) {
       await waitForTurn();
+      if (attempt === 0) {
+        const { query, limit } = request();
+        url.searchParams.set("query", query);
+        url.searchParams.set("limit", String(limit));
+        url.searchParams.set("fmt", "json");
+      }
       response = await doFetch(url, {
         headers: { "user-agent": userAgent, accept: "application/json" },
         signal: AbortSignal.timeout(timeoutMs),
@@ -240,29 +249,80 @@ export function createMusicBrainzProvider(options: MusicBrainzOptions): Provider
     }
   }
 
+  interface Waiting {
+    readonly name: string;
+    readonly resolve: (info: ArtistInfo | undefined | Promise<ArtistInfo | undefined>) => void;
+    readonly reject: (error: unknown) => void;
+  }
+  const waiting: Waiting[] = [];
+
+  const clause = (name: string) => `artist:${phrase(name)} OR alias:${phrase(name)}`;
+
+  function matchFor(data: unknown, name: string): ArtistInfo | undefined {
+    const match = bestArtist(data, name);
+    return match === undefined ? undefined : toArtistInfo(match);
+  }
+
+  async function lookUpAlone(name: string): Promise<ArtistInfo | undefined> {
+    return matchFor(await searchEntity("artist", () => ({ query: clause(name), limit: ARTIST_MATCHES })), name);
+  }
+
+  /** One request for everyone waiting (up to a batch) when the turn comes. */
+  async function flush(): Promise<void> {
+    let batch: Waiting[] = [];
+    const take = () => (batch = waiting.splice(0, ARTIST_BATCH));
+    try {
+      const data = await searchEntity("artist", () => {
+        take();
+        return {
+          query: batch.map((w) => clause(w.name)).join(" OR "),
+          limit: batch.length === 1 ? ARTIST_MATCHES : MAX_LIMIT,
+        };
+      });
+      // If results were cut off, a missing name may just have been crowded out.
+      const cut = isRecord(data) && Number(data.count) > records(data.artists).length;
+      for (const { name, resolve } of batch) {
+        const info = matchFor(data, name);
+        resolve(info === undefined && cut && batch.length > 1 ? lookUpAlone(name) : info);
+      }
+    } catch (error) {
+      if (batch.length === 0) take();
+      for (const { reject } of batch) reject(error);
+    }
+    if (waiting.length > 0) return flush();
+    flushing = false;
+  }
+
+  let flushing = false;
+  function lookUp(name: string): Promise<ArtistInfo | undefined> {
+    return new Promise((resolve, reject) => {
+      waiting.push({ name, resolve, reject });
+      if (flushing) return;
+      flushing = true;
+      void flush();
+    });
+  }
+
   return {
     id: "musicbrainz",
 
     async artistInfo(artist: string) {
       const name = artist.trim();
-      if (name === "") return undefined;
-      const query = `artist:${phrase(name)} OR alias:${phrase(name)}`;
-      const match = bestArtist(await searchEntity("artist", query, ARTIST_MATCHES), name);
-      return match === undefined ? undefined : toArtistInfo(match);
+      return name === "" ? undefined : lookUp(name);
     },
 
     async tracksByTag(tag: string, limit: number) {
       checkLimit(limit);
       const name = tag.trim();
       if (name === "") return [];
-      return toTracks(await searchEntity("recording", `tag:${phrase(name)}`, limit), [name]);
+      return toTracks(await searchEntity("recording", () => ({ query: `tag:${phrase(name)}`, limit })), [name]);
     },
 
     async search(query: string, limit: number) {
       checkLimit(limit);
       const text = query.trim();
       if (text === "") return [];
-      return toTracks(await searchEntity("recording", escapeQuery(text), limit));
+      return toTracks(await searchEntity("recording", () => ({ query: escapeQuery(text), limit })));
     },
   };
 }

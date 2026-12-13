@@ -27,6 +27,8 @@ const en = {
   listen: "▶️ YouTube",
   askProxy: "The new artists don't seem to be landing. What's wrong with them?",
   complaintSaved: "Thanks, I'll take that into account.",
+  askNote: "Tell me what's wrong in one message. Send /help to skip.",
+  noteSaved: "Thanks, noted.",
 };
 
 const fa: typeof en = {
@@ -54,6 +56,8 @@ const fa: typeof en = {
   listen: "▶️ یوتیوب",
   askProxy: "انگار خواننده‌های جدید به دلت ننشسته‌اند. مشکلشان چیست؟",
   complaintSaved: "ممنون، در نظر می‌گیرم.",
+  askNote: "در یک پیام بنویس مشکل چیست. برای رد کردن /help را بفرست.",
+  noteSaved: "ممنون، یادداشت شد.",
 };
 
 export const TEXT: Readonly<Record<Lang, typeof en>> = { en, fa };

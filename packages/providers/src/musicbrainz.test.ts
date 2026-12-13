@@ -195,3 +195,19 @@ test("plugs into ProviderRegistry.queryArtistInfo", async () => {
   assert.deepEqual(result.sources, ["musicbrainz"]);
   assert.equal(result.info?.country, "IR");
 });
+
+test("artists asked about together share one request", async () => {
+  const queries: string[] = [];
+  const provider = createMusicBrainzProvider({
+    userAgent: "Harmora-test/0.0 (test@example.com)",
+    minIntervalMs: 0,
+    fetch: (async (url: URL) => {
+      queries.push(url.searchParams.get("query")!);
+      return Response.json({ count: 2, artists: [{ name: "Ebi" }, { name: "Dariush" }] });
+    }) as typeof fetch,
+  });
+  const found = await Promise.all(["Ebi", "Dariush", "Nobody"].map((name) => provider.artistInfo!(name)));
+  assert.deepEqual(found.map((info) => info?.name), ["Ebi", "Dariush", undefined]);
+  assert.equal(queries.length, 1);
+  assert.match(queries[0]!, /Ebi.*Dariush.*Nobody/);
+});
