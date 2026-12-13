@@ -67,6 +67,8 @@ export interface ProfileInput {
   readonly decades?: readonly number[];
   /** Hide songs known to have explicit lyrics. */
   readonly hideExplicit?: boolean;
+  /** Don't show the bot's star guess before a song is rated. */
+  readonly hideGuesses?: boolean;
   /** Default `any`. */
   readonly popularity?: Popularity;
   /** Set through the engine's feedback methods, not by hand. */

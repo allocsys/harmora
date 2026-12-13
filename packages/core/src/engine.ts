@@ -283,6 +283,7 @@ function buildProfile(userId: UserId, input: ProfileInput): UserProfile {
       ? { decades: [...new Set(input.decades.map(decadeStart))].sort((a, b) => a - b) }
       : {}),
     ...(input.hideExplicit === true ? { hideExplicit: true } : {}),
+    ...(input.hideGuesses === true ? { hideGuesses: true } : {}),
     ...(input.popularity !== undefined && input.popularity !== "any" && POPULARITIES.includes(input.popularity)
       ? { popularity: input.popularity }
       : {}),

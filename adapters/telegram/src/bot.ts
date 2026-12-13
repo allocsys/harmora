@@ -573,7 +573,7 @@ export function createBot({
     }
     const deck: Deck = { songs, ratings: new Map(), lang, index: 0, ...(calibrating ? { calibrating } : {}), ...(kind === "blind" ? { blind: true } : {}), ...(kind === "rediscover" ? { rediscover: true } : {}) };
     // Guessed now, before any rating of this batch changes the taste. Blind sets keep the guess hidden.
-    if (kind === "batch" && !calibrating) {
+    if (kind === "batch" && !calibrating && !profile.hideGuesses) {
       const guesses = await engine
         .guessRatings(profile.userId, songs.map((s) => s.songId))
         .catch((error: unknown) => (log(`guesses: ${error instanceof Error ? error.message : String(error)}`), undefined));

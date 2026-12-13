@@ -83,6 +83,8 @@ const en = {
   obscure: "💎 Hidden gems",
   explicitOn: "✅ No explicit lyrics",
   explicitOff: "No explicit lyrics",
+  guessesOn: "✅ Show my rating guesses",
+  guessesOff: "Show my rating guesses",
   decades: "📅 Decades",
   decadeList: "Tap the decades you like most.",
   age: "🎂 Age",
@@ -163,6 +165,8 @@ const fa: typeof en = {
   obscure: "💎 کمترشنیده‌شده‌ها",
   explicitOn: "✅ بدون متن صریح",
   explicitOff: "بدون متن صریح",
+  guessesOn: "✅ نمایش حدس امتیاز",
+  guessesOff: "نمایش حدس امتیاز",
   decades: "📅 دهه‌ها",
   decadeList: "دهه‌هایی که بیشتر دوست داری را انتخاب کن.",
   age: "🎂 سن",
@@ -458,6 +462,7 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
       [{ text: t.languages, callback_data: "m:l" }, { text: t.decades, callback_data: "m:d" }],
       [{ text: profile.strictLanguage ? t.strictOn : t.strictOff, callback_data: "m:ls" }],
       [{ text: profile.hideExplicit ? t.explicitOn : t.explicitOff, callback_data: "m:ex" }],
+      [{ text: profile.hideGuesses ? t.guessesOff : t.guessesOn, callback_data: "m:gs" }],
       [{ text: profile.age === undefined ? t.age : `${t.age}: ${profile.age}`, callback_data: "m:age" }],
     ];
     if (profile.age !== undefined) buttons.push([{ text: t.clearAge, callback_data: "m:agex" }]);
@@ -622,6 +627,8 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
         if (!POPULARITIES.some((p) => p === value)) return steer(lang, profile);
         return steer(lang, await engine.updateProfile(profile.userId, { popularity: value as Popularity }));
       }
+      case "gs":
+        return steer(lang, await engine.updateProfile(profile.userId, { hideGuesses: !profile.hideGuesses }));
       case "ex":
         return steer(lang, await engine.updateProfile(profile.userId, { hideExplicit: !profile.hideExplicit }));
       case "l":
