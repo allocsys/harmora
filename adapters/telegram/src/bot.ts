@@ -113,7 +113,7 @@ function question({ lows, total, trait }: Asking, lang: Lang): { text: string; b
 }
 
 /** What a search is for: a batch of suggestions, a taste check, a "this or that" battle, or a blind set. */
-type SearchKind = "batch" | "calibrate" | "battle" | "blind";
+type SearchKind = "batch" | "calibrate" | "battle" | "blind" | "rediscover";
 
 /** One batch of suggestions, browsed inside a single message. */
 interface Deck {
@@ -125,6 +125,8 @@ interface Deck {
   readonly calibrating?: boolean;
   /** Each song stays anonymous until it is rated. */
   readonly blind?: boolean;
+  /** Songs the listener already liked, brought back. */
+  readonly rediscover?: boolean;
   /** Whether the card is also asking what is wrong with the new artists. */
   asking?: Asking | undefined;
 }
@@ -147,7 +149,7 @@ function card(deck: Deck) {
   nav.push(
     index < songs.length - 1
       ? { text: t.next, callback_data: `${turn}:${index + 1}` }
-      : { text: t.more, callback_data: deck.blind ? "blind" : "go" },
+      : { text: t.more, callback_data: deck.blind ? "blind" : deck.rediscover ? "redisc" : "go" },
   );
   const starStyle = (n: number) => (n <= 2 ? { style: "danger" as const } : n >= 4 ? { style: "success" as const } : {});
   const stars: Button[] = [1, 2, 3, 4, 5].map((n) => ({
@@ -171,6 +173,7 @@ function card(deck: Deck) {
           (reason ? `<i>${escapeHtml(describeReason(reason, lang))}</i>\n` : "")) +
       `${index + 1} / ${songs.length}` +
       (deck.calibrating ? `\n${t.calibrateHint}` : "") +
+      (deck.rediscover ? `\n${t.rediscoverHint}` : "") +
       (asked ? `\n\n${escapeHtml(asked.text)}` : ""),
     parse_mode: "HTML",
     reply_markup: {
@@ -180,6 +183,8 @@ function card(deck: Deck) {
           track.previewUrl
             ? { text: t.preview, callback_data: `${hidden ? "bv" : "v"}:${song.songId}`, style: "primary" as const }
             : { text: t.listen, url: `https://www.youtube.com/results?search_query=${query}` },
+          // A blind song would be named by it.
+          ...(hidden ? [] : [{ text: t.lyrics, url: `https://www.google.com/search?q=${query}%20lyrics` }]),
         ],
         // While a question is open, only its answers show: the song's own rating and
         // navigation would be mistaken for answers about the song being asked about.
@@ -318,6 +323,7 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     const nothingToGoOn =
       profile &&
       !exploring &&
+      kind !== "rediscover" &&
       mood === "" &&
       profile.country === undefined &&
       [profile.favoriteArtists, profile.favoriteTracks, profile.genres ?? [], profile.regions ?? []].every(
@@ -337,7 +343,9 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
               ? { text: TEXT[lang].calibrateButton, callback_data: "cal" }
               : kind === "blind"
               ? { text: TEXT[lang].blindButton, callback_data: "blind" }
-              : { text: TEXT[lang].more, callback_data: "go" },
+              : kind === "rediscover"
+                ? { text: TEXT[lang].rediscoverButton, callback_data: "redisc" }
+                : { text: TEXT[lang].more, callback_data: "go" },
         ],
       ],
     };
@@ -351,12 +359,15 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     release();
     let result;
     try {
-      result = await engine.recommend(profile.userId, {
-        ...(exploring
-          ? { count: calibrating ? CALIBRATION_SONGS : BATTLE_SONGS, calibration: true }
-          : { count: kind === "blind" ? BLIND_CANDIDATES : SONGS_PER_REQUEST }),
-        ...(mood !== "" ? { mood } : {}),
-      });
+      result =
+        kind === "rediscover"
+          ? { songs: await engine.rediscover(profile.userId, SONGS_PER_REQUEST), failures: [] }
+          : await engine.recommend(profile.userId, {
+              ...(exploring
+                ? { count: calibrating ? CALIBRATION_SONGS : BATTLE_SONGS, calibration: true }
+                : { count: kind === "blind" ? BLIND_CANDIDATES : SONGS_PER_REQUEST }),
+              ...(mood !== "" ? { mood } : {}),
+            });
     } catch (error) {
       // Put the card back so its buttons work again.
       if (cardId !== undefined) {
@@ -379,7 +390,8 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     }
     const battle = kind === "battle" ? createBattle(songs, lang) : undefined;
     if (songs.length === 0 || (kind === "battle" && !battle)) {
-      const text = failures.length > 0 ? TEXT[lang].trouble : TEXT[lang].nothing;
+      const text =
+        kind === "rediscover" ? TEXT[lang].rediscoverNone : failures.length > 0 ? TEXT[lang].trouble : TEXT[lang].nothing;
       return void (await (cardId === undefined
         ? edit("editMessageText", chatId, messageId, { text, reply_markup: retry })
         : edit("editMessageCaption", chatId, messageId, { caption: text, reply_markup: retry })));
@@ -417,7 +429,7 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
       await api("deleteMessage", { chat_id: chatId, message_id: messageId }).catch(() => {});
       return;
     }
-    const deck: Deck = { songs, ratings: new Map(), lang, index: 0, ...(calibrating ? { calibrating } : {}), ...(kind === "blind" ? { blind: true } : {}) };
+    const deck: Deck = { songs, ratings: new Map(), lang, index: 0, ...(calibrating ? { calibrating } : {}), ...(kind === "blind" ? { blind: true } : {}), ...(kind === "rediscover" ? { rediscover: true } : {}) };
     if (cardId !== undefined) {
       decks.set(`${chatId}:${cardId}`, deck);
       return showCard(chatId, cardId, deck);
@@ -716,6 +728,12 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
       }
       const kind = data.startsWith("bp:") ? "blind" : "batch";
       return suggest(chatId, query.from, release, "", query.message?.photo ? messageId : undefined, kind);
+    }
+
+    if (data === "redisc") {
+      await answer();
+      if (chatId === undefined || messageId === undefined) return;
+      return suggest(chatId, query.from, release, "", query.message?.photo ? messageId : undefined, "rediscover");
     }
 
     if (data === "blind") {

@@ -90,6 +90,11 @@ const en = {
   badAge: "Please send a number between 10 and 100.",
   clearAge: "Clear my age",
   learned: "🧠 What I learned",
+  bubble: "🫧 Bubble score",
+  bubbleLabels: "Narrow|Balanced|Wide",
+  bubbleText:
+    "Your taste bubble: {score}/100 ({label})\n\nYour liked songs spread over about {styles} styles and {artists} artists. The most common style is {top}, in {share}% of them.\n\nHigher means wider. To widen it, try Adventurous in Settings > Steering.",
+  bubbleNone: "Rate at least 5 songs 4 or 5 first, then I can measure how wide your taste is.",
   learnedHome: "Here is what I picked up from your ratings. Check it and correct me.",
   learnedArtists: "🎤 Artists you seem to like",
   learnedTags: "🎼 Styles you seem to like",
@@ -158,6 +163,11 @@ const fa: typeof en = {
   badAge: "لطفاً عددی بین ۱۰ و ۱۰۰ بفرست.",
   clearAge: "پاک کردن سن",
   learned: "🧠 چی یاد گرفتم",
+  bubble: "🫧 حباب سلیقه",
+  bubbleLabels: "تنگ|متعادل|گسترده",
+  bubbleText:
+    "حباب سلیقه‌ات: {score} از ۱۰۰ ({label})\n\nآهنگ‌های محبوبت حدود {styles} سبک و {artists} خواننده را در بر می‌گیرد. رایج‌ترین سبک {top} است، در {share}٪ آن‌ها.\n\nعدد بالاتر یعنی سلیقه‌ی گسترده‌تر. برای گسترده‌تر شدن، «ماجراجویانه» را در تنظیمات > تنظیم پیشنهادها امتحان کن.",
+  bubbleNone: "اول دست‌کم ۵ آهنگ را ۴ یا ۵ امتیاز بده تا بتوانم گستردگی سلیقه‌ات را بسنجم.",
   learnedHome: "این‌ها چیزهایی است که از امتیازهایت یاد گرفتم. بررسی کن و اصلاحم کن.",
   learnedArtists: "🎤 خواننده‌هایی که انگار دوست داری",
   learnedTags: "🎼 سبک‌هایی که انگار دوست داری",
@@ -243,6 +253,7 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
       buttons: [
         [{ text: t.artists, callback_data: "m:a:0" }, { text: t.songs, callback_data: "m:s:0" }],
         [{ text: t.genres, callback_data: "m:g" }, { text: t.avoided, callback_data: "m:v:0" }],
+        [{ text: TEXTS[lang].rediscoverButton, callback_data: "redisc" }],
         [{ text: t.importButton, callback_data: "m:imp" }],
         [back(lang)],
       ],
@@ -410,9 +421,27 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
         [{ text: t.learnedArtists, callback_data: "m:ia" }],
         [{ text: t.learnedTags, callback_data: "m:it" }],
         [{ text: t.learnedDown, callback_data: "m:id" }],
+        [{ text: t.bubble, callback_data: "m:bub" }],
         [back(lang, "m:o")],
       ],
     };
+  }
+
+  async function bubble(lang: Lang, profile: UserProfile): Promise<Screen> {
+    const t = TEXT[lang];
+    const up = [[back(lang, "m:i")]];
+    const breadth = await engine.tasteBreadth(profile.userId);
+    if (breadth === undefined) return { text: t.bubbleNone, buttons: up };
+    const labels = t.bubbleLabels.split("|");
+    const label = labels[breadth.score < 34 ? 0 : breadth.score < 67 ? 1 : 2]!;
+    const text = t.bubbleText
+      .replace("{score}", String(breadth.score))
+      .replace("{label}", label)
+      .replace("{styles}", String(breadth.styles))
+      .replace("{artists}", String(breadth.artists))
+      .replace("{top}", breadth.top.name)
+      .replace("{share}", String(breadth.top.share));
+    return { text, buttons: up };
   }
 
   async function learnedArtists(lang: Lang, profile: UserProfile): Promise<Screen> {
@@ -503,6 +532,8 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
         const tag = (profile.mutedTags ?? []).find((t) => idOf(t) === value);
         return learnedTags(lang, tag === undefined ? profile : await engine.unmuteTag(profile.userId, tag));
       }
+      case "bub":
+        return bubble(lang, profile);
       case "t":
         return steer(lang, profile);
       case "ad": {

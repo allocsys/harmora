@@ -638,3 +638,65 @@ test("the what-I-learned editor and liked songs never ask the sources anything",
   assert.ok(taste.tags.length > 0, "the menu has something to show");
   assert.deepEqual(calls, []);
 });
+
+const DAY = 24 * 60 * 60 * 1000;
+
+async function likedWith(engine: RecommendationEngine, store: InMemoryUserStore, rows: [Track, number, number][]) {
+  const { userId } = await engine.createProfile({ favoriteArtists: ["Fav"] });
+  for (const [i, [track, value, ratedAt]] of rows.entries()) await store.saveRating(userId, { songId: `s${i}`, track, value: value as 1, ratedAt });
+  return userId;
+}
+
+test("rediscover brings back liked songs, one per artist, older ones first, without asking any source", async () => {
+  const registry = new ProviderRegistry();
+  const store = new InMemoryUserStore();
+  const engine = new RecommendationEngine({ registry, store, random: () => 0, now: () => 30 * DAY });
+  const userId = await likedWith(engine, store, [
+    [t("Old A", "one"), 5, 0],
+    [t("Old A", "two"), 4, 0],
+    [t("Old B", "three"), 4, DAY],
+    [t("Meh", "four"), 3, 0],
+    [t("Hated", "five"), 1, 0],
+    [t("Fresh", "six"), 5, 29 * DAY],
+  ]);
+  const songs = await engine.rediscover(userId, 3);
+  assert.equal(songs.length, 3);
+  assert.deepEqual(new Set(songs.map((s) => s.track.artist)), new Set(["Old A", "Old B", "Fresh"]));
+  assert.ok(songs.every((s) => s.group === "favorite" && s.reasons.length === 0));
+  assert.equal(songs.at(-1)!.track.artist, "Fresh", "songs rated within the week only fill in");
+  // They can be rated again.
+  assert.ok(await store.getSong(userId, songs[0]!.songId));
+  await engine.recordRating(userId, songs[0]!.songId, 2);
+  const again = await engine.rediscover(userId, 10);
+  assert.ok(!again.some((s) => s.songId === songs[0]!.songId), "a song rated down is not brought back");
+});
+
+test("rediscover has nothing to bring back before anything is liked", async () => {
+  const { engine, store } = setup(fake);
+  const userId = await likedWith(engine, store, [[t("Meh", "four"), 3, 0]]);
+  assert.deepEqual(await engine.rediscover(userId, 5), []);
+  await assert.rejects(engine.rediscover("nobody", 5), UnknownUserError);
+});
+
+test("the bubble score is higher for a taste spread over many styles and artists", async () => {
+  const { engine, store } = setup(fake);
+  const narrow = await likedWith(
+    engine,
+    store,
+    [1, 2, 3, 4, 5, 6].map((n): [Track, number, number] => [t("Same", `s${n}`, ["lofi"]), 5, 0]),
+  );
+  const wide = await likedWith(
+    engine,
+    store,
+    ["rock", "jazz", "pop", "metal", "folk", "blues"].map((tag, n): [Track, number, number] => [t(`A${n}`, `s${n}`, [tag]), 4, 0]),
+  );
+  const few = await likedWith(engine, store, [[t("A", "x", ["rock"]), 5, 0]]);
+  assert.equal(await engine.tasteBreadth(few), undefined, "too few liked songs to say");
+  const low = (await engine.tasteBreadth(narrow))!;
+  const high = (await engine.tasteBreadth(wide))!;
+  assert.ok(low.score < 40 && high.score > 55, `${low.score} vs ${high.score}`);
+  assert.equal(low.top.name, "lofi");
+  assert.equal(low.top.share, 100);
+  assert.equal(high.styles, 6);
+  assert.equal(high.artists, 6);
+});
