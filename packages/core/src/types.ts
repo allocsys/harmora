@@ -40,6 +40,8 @@ export interface Track extends TrackRef {
 /** Normalized artist shape for similar-artist lookups. */
 export interface Artist {
   readonly name: string;
+  /** Other names for the same artist, including other scripts (e.g. Persian). */
+  readonly aliases?: readonly string[];
   readonly tags: readonly string[];
   readonly country?: string;
   readonly externalIds: Readonly<Record<string, string>>;

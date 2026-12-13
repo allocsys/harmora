@@ -211,3 +211,11 @@ test("artists asked about together share one request", async () => {
   assert.equal(queries.length, 1);
   assert.match(queries[0]!, /Ebi.*Dariush.*Nobody/);
 });
+
+test("searchArtists returns fuzzy hits with their aliases, best score first", async () => {
+  const { provider } = make({ artists: [{ id: "b", score: 40, name: "Googoosh Tribute" }, googoosh] });
+  const found = await need(provider.searchArtists).call(provider, "گوگوش", 5);
+  assert.equal(found[0]?.name, "Googoosh");
+  assert.deepEqual(found[0]?.aliases, ["گوگوش", "Faegheh Atashin"]);
+  assert.equal(found[1]?.name, "Googoosh Tribute");
+});

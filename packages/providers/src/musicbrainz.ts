@@ -1,5 +1,5 @@
 import { normalizeText } from "@harmora/core";
-import type { ArtistInfo, Provider, Track } from "@harmora/core";
+import type { Artist, ArtistInfo, Provider, Track } from "@harmora/core";
 
 const DEFAULT_BASE_URL = "https://musicbrainz.org/ws/2/";
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -316,6 +316,29 @@ export function createMusicBrainzProvider(options: MusicBrainzOptions): Provider
       const name = tag.trim();
       if (name === "") return [];
       return toTracks(await searchEntity("recording", () => ({ query: `tag:${phrase(name)}`, limit })), [name]);
+    },
+
+    async searchArtists(query: string, limit: number): Promise<readonly Artist[]> {
+      checkLimit(limit);
+      const text = query.trim();
+      if (text === "") return [];
+      const data = await searchEntity("artist", () => ({ query: escapeQuery(text), limit }));
+      return records(isRecord(data) ? data.artists : undefined)
+        .sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0))
+        .flatMap((raw) => {
+          const info = toArtistInfo(raw);
+          return info === undefined
+            ? []
+            : [
+                {
+                  name: info.name,
+                  aliases: info.aliases,
+                  tags: info.tags,
+                  ...(info.country !== undefined ? { country: info.country } : {}),
+                  externalIds: info.externalIds,
+                },
+              ];
+        });
     },
 
     async search(query: string, limit: number) {

@@ -9,9 +9,13 @@ import type { RatingValue, RecommendationGroup, Track, TrackRef, UserId } from "
 import type { Adventure, Popularity, ProfileInput, ProxyAnswer, ProxyComplaint, ProxyQuestion, ProxyTrait, SongProblem, StoredRating, UserProfile, UserStore } from "./user.ts";
 
 const PER_SOURCE_LIMIT = 30;
+const MIN_CALIBRATION_POOL = 5;
 const MAX_NAME_SUGGESTIONS = 3;
+/** Styles a taste check spreads across when the listener has given nothing yet. */
+const CALIBRATION_TAGS = ["pop", "rock", "electronic", "hip hop", "jazz"] as const;
+const PERSIAN_CALIBRATION_TAGS = ["persian pop", "persian traditional", "pop", "rock", "electronic"] as const;
 /** A name check happens while the listener waits for a reply. */
-const NAME_LOOKUP_MS = 3_000;
+const NAME_LOOKUP_MS = 5_000;
 const MAX_SEED_TRACKS = 5;
 const MAX_SEED_ARTISTS = 3;
 const MAX_SIMILAR_ARTISTS = 6;
@@ -305,10 +309,17 @@ export class RecommendationEngine {
    */
   async matchArtist(name: string): Promise<{ readonly exact?: string; readonly suggestions: readonly string[] }> {
     const key = normalizeText(name);
-    const result = await within(this.#registry.querySearchArtists(name, MAX_NAME_SUGGESTIONS), NAME_LOOKUP_MS);
-    const names = result?.items.map((a) => a.name) ?? [];
-    const exact = names.find((found) => normalizeText(found) === key);
-    return exact !== undefined ? { exact, suggestions: [] } : { suggestions: names.slice(0, MAX_NAME_SUGGESTIONS) };
+    const { items: found } = await this.#registry.querySearchArtists(name, MAX_NAME_SUGGESTIONS, NAME_LOOKUP_MS);
+    const exact = found.find((a) => normalizeText(a.name) === key)?.name;
+    if (exact !== undefined) return { exact, suggestions: [] };
+    // The typed name is a known alias (e.g. the Persian spelling): it is right as typed.
+    if (found.some((a) => (a.aliases ?? []).some((alias) => normalizeText(alias) === key))) {
+      return { exact: name, suggestions: [] };
+    }
+    const suggestions = [...new Map(found.map((a) => [normalizeText(a.name), a.name])).values()]
+      .filter((suggestion) => normalizeText(suggestion) !== key)
+      .slice(0, MAX_NAME_SUGGESTIONS);
+    return { suggestions };
   }
 
   /** Replaces the fields given in `changes` and keeps the rest. */
@@ -332,7 +343,7 @@ export class RecommendationEngine {
       { maxLookups: this.#maxAliasLookups, timeoutMs: this.#aliasTimeoutMs },
     );
     const taste = buildTaste(profile, ratings, keyOf);
-    const { pool, proxySupport, failures: collectFailures } = await this.#collect(profile, ratings, taste, options.mood);
+    const { pool, proxySupport, failures: collectFailures } = await this.#collect(profile, ratings, taste, options.mood, calibration);
     const failures = [...aliasFailures, ...collectFailures];
 
     const avoided = new Set(profile.avoidArtists.map(keyOf));
@@ -721,6 +732,7 @@ export class RecommendationEngine {
     ratings: readonly StoredRating[],
     taste: Taste,
     mood: string | undefined,
+    calibration = false,
   ): Promise<{ pool: Map<string, Pooled>; proxySupport: Map<string, number>; failures: ProviderFailure[] }> {
     const registry = this.#registry;
     const pool = new Map<string, Pooled>();
@@ -856,6 +868,13 @@ export class RecommendationEngine {
     }
 
     await Promise.all(tasks);
+
+    // A taste check with too little to go on (nothing set, or a region without a chart): spread across styles.
+    if (calibration && pool.size < MIN_CALIBRATION_POOL) {
+      const spread = profile.languages.includes("fa") ? PERSIAN_CALIBRATION_TAGS : CALIBRATION_TAGS;
+      for (const tag of spread) fetch("tag", { kind: "tag", tag }, byTag(tag));
+      await Promise.all(tasks);
+    }
     return { pool, proxySupport, failures };
   }
 }

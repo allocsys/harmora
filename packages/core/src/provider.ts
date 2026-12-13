@@ -84,6 +84,19 @@ interface Entry {
   readonly weight: number;
 }
 
+/** The list, or an empty one if it takes longer than `ms`. A late failure is ignored. */
+async function orEmptyAfter<T>(work: Promise<readonly T[]>, ms: number): Promise<readonly T[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<readonly T[]>((resolve) => {
+    timer = setTimeout(() => resolve([]), ms);
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export class ProviderRegistry {
   readonly #entries = new Map<string, Entry>();
 
@@ -203,10 +216,21 @@ export class ProviderRegistry {
   }
 
   /** Artists matching a typed name, deduped by name, best providers first. */
-  async querySearchArtists(query: string, limit: number): Promise<ListQueryResult<Artist>> {
+  /** A provider slower than `timeoutMs` is left out, so it doesn't cost the others their answers. */
+  async querySearchArtists(query: string, limit: number, timeoutMs?: number): Promise<ListQueryResult<Artist>> {
     return this.#queryList(
-      (p) => p.searchArtists?.(query, limit),
+      (p) => {
+        const found = p.searchArtists?.(query, limit);
+        return found === undefined || timeoutMs === undefined ? found : orEmptyAfter(found, timeoutMs);
+      },
       (a) => normalizeText(a.name),
+      // A later provider may know the aliases (e.g. the Persian spelling) the first lacks.
+      (a, b) => ({
+        ...a,
+        aliases: [...new Set([...(a.aliases ?? []), ...(b.aliases ?? [])])],
+        tags: [...new Set([...a.tags, ...b.tags])],
+        externalIds: { ...b.externalIds, ...a.externalIds },
+      }),
     );
   }
 
@@ -218,6 +242,7 @@ export class ProviderRegistry {
   async #queryList<T>(
     call: (provider: Provider) => Promise<readonly T[]> | undefined,
     key: (item: T) => string,
+    merge?: (first: T, later: T) => T,
   ): Promise<ListQueryResult<T>> {
     const entries = [...this.#entries.values()].sort((a, b) => b.weight - a.weight);
     const settled = await Promise.all(
@@ -239,7 +264,10 @@ export class ProviderRegistry {
       }
       for (const item of result.items) {
         const id = key(item);
-        if (id !== "" && !items.has(id)) items.set(id, item);
+        if (id === "") continue;
+        const existing = items.get(id);
+        if (existing === undefined) items.set(id, item);
+        else if (merge) items.set(id, merge(existing, item));
       }
     }
     return { items: [...items.values()], failures };
