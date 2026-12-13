@@ -44,6 +44,14 @@ const MAX_GOOD_EXAMPLES = 20;
 const MAX_ANSWERS = 20;
 const DEFAULT_MAX_ALIAS_LOOKUPS = 12;
 const DEFAULT_ALIAS_TIMEOUT_MS = 800;
+/**
+ * Tag lookups made when a rating lands on a song without tags: each costs the shared
+ * sources a couple of requests, so only this many run at once (a lookup that timed
+ * out still counts until it ends) and a song that came back empty isn't asked again.
+ */
+const MAX_TAG_LOOKUPS = 4;
+const DEFAULT_TAG_TIMEOUT_MS = 2500;
+const MAX_REMEMBERED_UNTAGGED = 500;
 
 const MOOD_TAGS: Readonly<Record<string, readonly string[]>> = {
   happy: ["happy", "upbeat"],
@@ -135,6 +143,8 @@ export interface EngineOptions {
   readonly maxAliasLookups?: number;
   /** How long a recommendation waits for those lookups. Default 800. */
   readonly aliasTimeoutMs?: number;
+  /** How long a rating waits for tags of a song that has none. Default 2500. */
+  readonly tagTimeoutMs?: number;
 }
 
 export class UnknownUserError extends Error {
@@ -292,6 +302,10 @@ export class RecommendationEngine {
   readonly #now: () => number;
   readonly #maxAliasLookups: number;
   readonly #aliasTimeoutMs: number;
+  readonly #tagTimeoutMs: number;
+  #tagLookups = 0;
+  /** Songs the sources had no tags for, so tapping them again doesn't ask again. */
+  readonly #untagged = new Set<string>();
 
   constructor(options: EngineOptions) {
     this.#registry = options.registry;
@@ -300,6 +314,7 @@ export class RecommendationEngine {
     this.#now = options.now ?? Date.now;
     this.#maxAliasLookups = options.maxAliasLookups ?? DEFAULT_MAX_ALIAS_LOOKUPS;
     this.#aliasTimeoutMs = options.aliasTimeoutMs ?? DEFAULT_ALIAS_TIMEOUT_MS;
+    this.#tagTimeoutMs = options.tagTimeoutMs ?? DEFAULT_TAG_TIMEOUT_MS;
   }
 
   async createProfile(input: ProfileInput): Promise<UserProfile> {
@@ -455,8 +470,8 @@ export class RecommendationEngine {
     let track = withoutPreview(song.track);
     if (track.tags.length === 0) {
       // Tags are what let one rating influence other artists. Best effort.
-      const { items } = await this.#registry.queryTags(track);
-      track = { ...track, tags: items.slice(0, 5) };
+      const tags = await this.#tagsFor(track);
+      if (tags.length > 0) track = { ...track, tags };
     }
     await this.#store.saveRating(userId, {
       songId: id,
@@ -585,6 +600,24 @@ export class RecommendationEngine {
         ...(note !== undefined ? { note } : {}),
       },
     });
+  }
+
+  /** Up to five tags for a song, or none when the lookup is skipped, slow or finds nothing. */
+  async #tagsFor(track: Track): Promise<string[]> {
+    const key = songId(track);
+    if (this.#untagged.has(key) || this.#tagLookups >= MAX_TAG_LOOKUPS) return [];
+    this.#tagLookups++;
+    const lookup = this.#registry.queryTags(track).then(
+      ({ items }) => items.slice(0, 5),
+      () => [] as string[],
+    );
+    void lookup.finally(() => this.#tagLookups--);
+    const tags = await within(lookup, this.#tagTimeoutMs);
+    if (tags !== undefined && tags.length === 0) {
+      if (this.#untagged.size >= MAX_REMEMBERED_UNTAGGED) this.#untagged.clear();
+      this.#untagged.add(key);
+    }
+    return tags ?? [];
   }
 
   /** Fills in missing country and tags from what is known about each artist. Slow sources are skipped. */

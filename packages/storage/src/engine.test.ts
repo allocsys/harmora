@@ -542,3 +542,99 @@ test("previews are fetched fresh and never stored", async () => {
   assert.equal((await engine.previewFor(userId, song!.songId))?.url, "https://prev.example/fresh2.mp3");
   await assert.rejects(engine.previewFor(userId, "nope"), UnknownSongError);
 });
+
+/** A provider that offers only what a rating or a menu tap might ask for, and counts every call. */
+function counting(tagsForTrack: Provider["tagsForTrack"]) {
+  const calls: string[] = [];
+  const count = <A extends unknown[], R>(name: string, fn: (...args: A) => R) =>
+    (...args: A): R => {
+      calls.push(name);
+      return fn(...args);
+    };
+  const provider: Provider = {
+    id: "counting",
+    artistTopTracks: count("artistTopTracks", async (artist: string) => [1, 2, 3, 4, 5, 6].map((n) => t(artist, `${artist} ${n}`))),
+    artistInfo: count("artistInfo", async (name: string) => ({ name, aliases: [], tags: [], externalIds: {} })),
+    ...(tagsForTrack === undefined ? {} : { tagsForTrack: count("tagsForTrack", tagsForTrack) }),
+  };
+  return { provider, calls };
+}
+
+test("a rating on a song without tags asks for them only a few at a time", async () => {
+  const { provider, calls } = counting(() => new Promise(() => {})); // a source that never answers
+  const registry = new ProviderRegistry();
+  registry.register(provider);
+  const store = new InMemoryUserStore();
+  const engine = new RecommendationEngine({ registry, store, random: () => 0, now: () => 5, tagTimeoutMs: 10 });
+  const { userId } = await engine.createProfile({ favoriteArtists: ["A", "B", "C", "D"] });
+  const { songs } = await engine.recommend(userId, { count: 6 });
+  assert.equal(songs.length, 6);
+  calls.length = 0;
+
+  await Promise.all(songs.map((song) => engine.recordRating(userId, song.songId, 4)));
+  // Every rating is saved, but only four went to the source: the others were taken untagged.
+  assert.equal(calls.length, 4);
+  assert.equal((await store.listRatings(userId)).length, 6);
+
+  // Lookups that timed out still hold their places, so the source isn't piled on afterwards either.
+  await engine.recordRating(userId, songs[0]!.songId, 5);
+  assert.equal(calls.length, 4);
+});
+
+test("a song the sources have no tags for is not asked about again", async () => {
+  const { provider, calls } = counting(async () => []);
+  const registry = new ProviderRegistry();
+  registry.register(provider);
+  const engine = new RecommendationEngine({ registry, store: new InMemoryUserStore(), random: () => 0, now: () => 5 });
+  const { userId } = await engine.createProfile({ favoriteArtists: ["A", "B", "C", "D"] });
+  const [song, other] = (await engine.recommend(userId, { count: 2 })).songs;
+  calls.length = 0;
+
+  await engine.recordRating(userId, song!.songId, 2);
+  await engine.recordRating(userId, song!.songId, 4);
+  await engine.recordRating(userId, song!.songId, 5);
+  assert.equal(calls.length, 1);
+  // Another song is still looked up.
+  await engine.recordRating(userId, other!.songId, 4);
+  assert.equal(calls.length, 2);
+});
+
+test("a rating still gets tags from a source that answers", async () => {
+  const { provider, calls } = counting(async () => ["dreamy", "indie"]);
+  const registry = new ProviderRegistry();
+  registry.register(provider);
+  const store = new InMemoryUserStore();
+  const engine = new RecommendationEngine({ registry, store, random: () => 0, now: () => 5 });
+  const { userId } = await engine.createProfile({ favoriteArtists: ["A", "B", "C", "D"] });
+  const [song] = (await engine.recommend(userId, { count: 1 })).songs;
+  calls.length = 0;
+  await engine.recordRating(userId, song!.songId, 5);
+  assert.equal(calls.length, 1);
+  assert.deepEqual([...((await store.listRatings(userId))[0]?.track.tags ?? [])].sort(), ["dreamy", "indie"]);
+});
+
+test("the what-I-learned editor and liked songs never ask the sources anything", async () => {
+  const { provider, calls } = counting(async () => ["dreamy"]);
+  const registry = new ProviderRegistry();
+  registry.register(provider);
+  const engine = new RecommendationEngine({ registry, store: new InMemoryUserStore(), random: () => 0, now: () => 5 });
+  const { userId } = await engine.createProfile({ favoriteArtists: ["A", "B", "C", "D"] });
+  const { songs } = await engine.recommend(userId, { count: 6 });
+  for (const song of songs) await engine.recordRating(userId, song.songId, song.track.artist === "D" ? 1 : 5);
+  calls.length = 0;
+
+  const taste = await engine.inferredTaste(userId, 50);
+  await engine.inferredTaste(userId);
+  await engine.likedSongs(userId);
+  await engine.pinArtist(userId, "A");
+  await engine.avoidArtist(userId, "Someone");
+  await engine.unavoidArtist(userId, "Someone");
+  await engine.resetArtist(userId, "C");
+  await engine.pinTag(userId, "dreamy");
+  await engine.muteTag(userId, "indie");
+  await engine.unmuteTag(userId, "indie");
+  await engine.unlikeSong(userId, songs[0]!.songId);
+  await engine.updateProfile(userId, { adventure: "adventurous" });
+  assert.ok(taste.tags.length > 0, "the menu has something to show");
+  assert.deepEqual(calls, []);
+});

@@ -1,5 +1,7 @@
 import { normalizeText } from "@harmora/core";
 import type { Artist, Provider, Track, TrackRef } from "@harmora/core";
+import { QuotaBusyError, createDeezerQuota } from "./quota.ts";
+import type { Quota } from "./quota.ts";
 
 const DEFAULT_BASE_URL = "https://api.deezer.com";
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -7,10 +9,6 @@ const MAX_LIMIT = 100;
 const QUOTA_CODE = 4;
 /** Deezer allows 50 requests per 5 seconds. */
 const QUOTA_WAIT_MS = 5_000;
-/** Requests started per window, kept under the quota. */
-const QUOTA_REQUESTS = 45;
-/** Requests allowed to wait for a free slot; past it a call fails at once instead of queueing. */
-const MAX_WAITING = 60;
 const MAX_CACHED_IDS = 1000;
 
 export interface DeezerOptions {
@@ -20,6 +18,11 @@ export interface DeezerOptions {
   readonly timeoutMs?: number;
   /** Injectable so tests don't wait out the quota window. */
   readonly sleep?: (ms: number) => Promise<void>;
+  /**
+   * The request allowance. Share one with anything else that calls api.deezer.com
+   * (see `quotaFetch`) so they count against the same limit. Default: its own.
+   */
+  readonly quota?: Quota;
 }
 
 /** Thrown for Deezer API errors, which usually arrive with HTTP 200. */
@@ -98,21 +101,14 @@ export function createDeezerProvider(options: DeezerOptions = {}): Provider {
   const regionNames = new Intl.DisplayNames(["en"], { type: "region" });
   const artistIds = new Map<string, number>();
 
-  const starts: number[] = [];
-  let waiting = 0;
+  const quota = options.quota ?? createDeezerQuota({ sleep });
   /** Waits until another request fits in the quota window; fails at once if too many already wait. */
   async function takeSlot(): Promise<void> {
-    for (;;) {
-      const now = Date.now();
-      while (starts.length > 0 && now - starts[0]! >= QUOTA_WAIT_MS) starts.shift();
-      if (starts.length < QUOTA_REQUESTS) return void starts.push(now);
-      if (waiting >= MAX_WAITING) throw new DeezerError("Deezer is busy: too many requests waiting", QUOTA_CODE);
-      waiting++;
-      try {
-        await sleep(QUOTA_WAIT_MS - (now - starts[0]!));
-      } finally {
-        waiting--;
-      }
+    try {
+      await quota.take();
+    } catch (error) {
+      if (error instanceof QuotaBusyError) throw new DeezerError("Deezer is busy: too many requests waiting", QUOTA_CODE);
+      throw error;
     }
   }
 

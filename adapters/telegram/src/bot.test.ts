@@ -930,3 +930,106 @@ test("an allowance slides with time, counts nothing it refuses, and forgets peop
   allow(5);
   assert.ok(allow.tracked() < 5);
 });
+
+// The windows below run on real time in the bot, so these tests move the clock instead.
+
+test("the search allowance reopens when its window has passed", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
+  const bot = battleBot();
+  const cards = () => bot.sent.filter((s) => s.method === "sendPhoto").length;
+  // One search a second for ten seconds; the clock then stands at 10 s.
+  for (let n = 0; n < 10; n++) {
+    await bot.say("/battle");
+    t.mock.timers.tick(1_000);
+  }
+  assert.equal(cards(), 10);
+
+  await bot.say("/battle");
+  assert.match(bot.texts().at(-1)!, /Still working/);
+  assert.equal(cards(), 10);
+  // Just short of a minute from the first search: still closed.
+  t.mock.timers.tick(49_999);
+  await bot.say("/battle");
+  assert.equal(cards(), 10);
+  // The first ask has now left the window, so exactly one more fits.
+  t.mock.timers.tick(1);
+  await bot.say("/battle");
+  assert.equal(cards(), 11);
+  await bot.say("/battle");
+  assert.equal(cards(), 11);
+});
+
+test("preview taps are limited per minute, and the limit lifts when the minute is over", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
+  const bot = battleBot();
+  await bot.say("/battle");
+  const button = bot.rows()[0][0].callback_data;
+  const card = bot.lastCardId();
+  const audio = () => bot.sent.filter((s) => s.method === "sendAudio").length;
+
+  for (let n = 0; n < 10; n++) await bot.press(button, card);
+  assert.equal(audio(), 10);
+  await bot.press(button, card);
+  assert.equal(audio(), 10);
+  assert.match(bot.answers().at(-1)!.text, /One preview at a time/);
+
+  t.mock.timers.tick(59_999);
+  await bot.press(button, card);
+  assert.equal(audio(), 10);
+  t.mock.timers.tick(1);
+  await bot.press(button, card);
+  assert.equal(audio(), 11);
+});
+
+test("a fresh preview link is reused for a minute, then asked for again", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
+  let asked = 0;
+  const bot = battleBot({ freshPreview: () => `https://prev.example/${++asked}.mp3` });
+  await bot.say("/battle");
+  const button = bot.rows()[0][0].callback_data;
+  const card = bot.lastCardId();
+  const sentUrls = () => bot.sent.filter((s) => s.method === "sendAudio").map((s) => s.audio);
+
+  await bot.press(button, card);
+  t.mock.timers.tick(30_000);
+  await bot.press(button, card);
+  assert.equal(asked, 1, "the second tap costs the source nothing");
+  assert.deepEqual(sentUrls(), ["https://prev.example/1.mp3", "https://prev.example/1.mp3"]);
+
+  // A minute after the link was fetched (not after the last tap) it is fetched again.
+  t.mock.timers.tick(29_999);
+  await bot.press(button, card);
+  assert.equal(asked, 1);
+  t.mock.timers.tick(1);
+  await bot.press(button, card);
+  assert.equal(asked, 2);
+  assert.equal(sentUrls().at(-1), "https://prev.example/2.mp3");
+});
+
+test("typed names are checked against the sources up to the lookup allowance, then saved unchecked until it reopens", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
+  let searches = 0;
+  const bot = battleBot({ onArtistSearch: () => void searches++ });
+  await bot.say("/start");
+  const names = (prefix: string) => [1, 2, 3, 4, 5].map((n) => `${prefix}${n}`).join(", ");
+  const saved = async () => (await bot.store.getProfile((await bot.store.findUserByAccount("telegram", "7"))!))!.favoriteArtists;
+
+  // Five names cost ten of the twenty.
+  await bot.say(names("a"));
+  const perMessage = searches;
+  assert.ok(perMessage > 0);
+  await bot.say(names("b"));
+  assert.equal(searches, perMessage * 2);
+
+  // The third message is over the allowance: no lookups, but nothing is dropped.
+  await bot.say(names("c"));
+  assert.equal(searches, perMessage * 2);
+  assert.ok((await saved()).includes("c5"));
+
+  t.mock.timers.tick(59_999);
+  await bot.say(names("d"));
+  assert.equal(searches, perMessage * 2);
+  t.mock.timers.tick(1);
+  await bot.say(names("e"));
+  assert.equal(searches, perMessage * 3);
+});

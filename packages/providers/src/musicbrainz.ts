@@ -10,6 +10,12 @@ const RETRYABLE_STATUSES = new Set([429, 503]);
 const DEFAULT_MAX_RETRIES = 2;
 /** Requests allowed to wait at one a second: the longest line is about this many seconds. */
 const DEFAULT_MAX_QUEUED = 20;
+/**
+ * A request still waiting after this long is dropped when its turn comes. Callers
+ * give up within a couple of seconds, so work started past this only costs the
+ * shared one-a-second budget; the answer would be for someone who has moved on.
+ */
+const DEFAULT_MAX_WAIT_MS = 8000;
 const DEFAULT_RETRY_DELAY_MS = 2000;
 const MAX_RETRY_DELAY_MS = 10_000;
 const MAX_LIMIT = 100;
@@ -43,6 +49,8 @@ export interface MusicBrainzOptions {
   readonly sleep?: (ms: number) => Promise<void>;
   /** Requests allowed to wait for their turn; past it a call fails at once instead of queueing. */
   readonly maxQueued?: number;
+  /** A request that has waited longer than this for its turn is dropped without being sent. Default 8000. */
+  readonly maxWaitMs?: number;
 }
 
 /** Thrown for failed or unreadable MusicBrainz responses. */
@@ -194,6 +202,7 @@ export function createMusicBrainzProvider(options: MusicBrainzOptions): Provider
   const maxRetries = Math.max(0, Math.floor(options.maxRetries ?? DEFAULT_MAX_RETRIES));
   const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
   const maxQueued = options.maxQueued ?? DEFAULT_MAX_QUEUED;
+  const maxWaitMs = options.maxWaitMs ?? DEFAULT_MAX_WAIT_MS;
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
@@ -208,35 +217,59 @@ export function createMusicBrainzProvider(options: MusicBrainzOptions): Provider
   let nextStart = 0;
   let queued = 0;
 
-  /** Resolves when the caller may start its request; callers queue in order. */
-  function waitForTurn(): Promise<void> {
+  /**
+   * Resolves when the caller may start its request; callers queue in order. The
+   * result gives the turn back, for a caller that ends up sending nothing.
+   */
+  function waitForTurn(): Promise<() => void> {
     // A caller that stopped waiting leaves its request in the line, so the line is
     // kept short: past it, fail at once and let the caller go without.
     if (queued >= maxQueued) return Promise.reject(new MusicBrainzError("MusicBrainz is busy: too many requests waiting", 429));
     queued++;
     const mine = turn.then(async () => {
       queued--;
+      const previous = nextStart;
       const delay = nextStart - now();
       if (delay > 0) await sleep(delay);
       nextStart = now() + minIntervalMs;
+      return () => {
+        nextStart = previous;
+      };
     });
     // A failed timer must not block everyone queued behind it.
-    turn = mine.catch(() => {});
+    turn = mine.then(
+      () => {},
+      () => {},
+    );
     return mine;
   }
 
-  /** `request` is read once it is this call's turn, so it can gather what queued up meanwhile. */
+  /**
+   * `request` is read once it is this call's turn, so it can gather what queued up
+   * meanwhile; it returns undefined when there is nothing left to ask, and then no
+   * request is sent and the turn is given back.
+   */
   async function searchEntity(
     entity: "artist" | "recording",
-    request: () => { query: string; limit: number },
+    request: () => { query: string; limit: number } | undefined,
   ): Promise<unknown> {
     const url = new URL(entity, baseUrl);
+    const asked = now();
 
     let response: Response;
     for (let attempt = 0; ; attempt++) {
-      await waitForTurn();
+      const giveBack = await waitForTurn();
       if (attempt === 0) {
-        const { query, limit } = request();
+        if (now() - asked > maxWaitMs) {
+          giveBack();
+          throw new MusicBrainzError("MusicBrainz request dropped: it waited too long for its turn", 408);
+        }
+        const wanted = request();
+        if (wanted === undefined) {
+          giveBack();
+          return undefined;
+        }
+        const { query, limit } = wanted;
         url.searchParams.set("query", query);
         url.searchParams.set("limit", String(limit));
         url.searchParams.set("fmt", "json");
@@ -262,6 +295,7 @@ export function createMusicBrainzProvider(options: MusicBrainzOptions): Provider
 
   interface Waiting {
     readonly name: string;
+    readonly at: number;
     readonly resolve: (info: ArtistInfo | undefined | Promise<ArtistInfo | undefined>) => void;
     readonly reject: (error: unknown) => void;
   }
@@ -281,23 +315,34 @@ export function createMusicBrainzProvider(options: MusicBrainzOptions): Provider
   /** One request for everyone waiting (up to a batch) when the turn comes. */
   async function flush(): Promise<void> {
     let batch: Waiting[] = [];
-    const take = () => (batch = waiting.splice(0, ARTIST_BATCH));
+    let taken = false;
+    const take = () => {
+      taken = true;
+      batch = waiting.splice(0, ARTIST_BATCH);
+    };
     try {
       const data = await searchEntity("artist", () => {
         take();
+        // Asked about too long ago: the caller has moved on, so don't spend the turn on it.
+        const stale = batch.filter((w) => now() - w.at > maxWaitMs);
+        for (const w of stale) w.reject(new MusicBrainzError("MusicBrainz request dropped: it waited too long for its turn", 408));
+        batch = batch.filter((w) => !stale.includes(w));
+        if (batch.length === 0) return undefined;
         return {
           query: batch.map((w) => clause(w.name)).join(" OR "),
           limit: batch.length === 1 ? ARTIST_MATCHES : MAX_LIMIT,
         };
       });
-      // If results were cut off, a missing name may just have been crowded out.
-      const cut = isRecord(data) && Number(data.count) > records(data.artists).length;
-      for (const { name, resolve } of batch) {
-        const info = matchFor(data, name);
-        resolve(info === undefined && cut && batch.length > 1 ? lookUpAlone(name) : info);
+      if (data !== undefined) {
+        // If results were cut off, a missing name may just have been crowded out.
+        const cut = isRecord(data) && Number(data.count) > records(data.artists).length;
+        for (const { name, resolve } of batch) {
+          const info = matchFor(data, name);
+          resolve(info === undefined && cut && batch.length > 1 ? lookUpAlone(name) : info);
+        }
       }
     } catch (error) {
-      if (batch.length === 0) take();
+      if (!taken) take();
       for (const { reject } of batch) reject(error);
     }
     if (waiting.length > 0) return flush();
@@ -307,7 +352,7 @@ export function createMusicBrainzProvider(options: MusicBrainzOptions): Provider
   let flushing = false;
   function lookUp(name: string): Promise<ArtistInfo | undefined> {
     return new Promise((resolve, reject) => {
-      waiting.push({ name, resolve, reject });
+      waiting.push({ name, at: now(), resolve, reject });
       if (flushing) return;
       flushing = true;
       void flush();
