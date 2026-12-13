@@ -1266,6 +1266,29 @@ test("with enough ratings, a card shows the bot's star guess, then how close it 
   assert.match(caption, /Guesses within a star: 1\/1/);
 });
 
+test("the steering menu can switch the rating guesses off and on", async () => {
+  const { sent, say, press, store, profile } = setup();
+  await say("Googoosh");
+  const userId = (await profile())!.userId;
+  for (let n = 1; n <= 8; n++) {
+    const track = { artist: "Googoosh", title: `Old ${n}`, tags: [], externalIds: {} };
+    await store.saveSongs(userId, [{ songId: `old-${n}`, track }]);
+    await store.saveRating(userId, { songId: `old-${n}`, track, value: 5, ratedAt: n });
+  }
+  await press("m:gs");
+  assert.equal((await profile())!.hideGuesses, true);
+  assert.match(JSON.stringify(sent.at(-1)!.params.reply_markup), /m:gs/);
+  sent.length = 0;
+  await say("/suggest");
+  assert.doesNotMatch(String(sent.findLast((s) => s.method === "sendPhoto")!.params.caption), /My guess/);
+
+  await press("m:gs");
+  assert.notEqual((await profile())!.hideGuesses, true);
+  sent.length = 0;
+  await say("/suggest");
+  assert.match(String(sent.findLast((s) => s.method === "sendPhoto")!.params.caption), /My guess: 5⭐/);
+});
+
 function autoPreviewBot(autoPreview: boolean, limit?: { lookups: number }, delay = 0) {
   const registry = new ProviderRegistry();
   registry.register({
