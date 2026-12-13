@@ -307,6 +307,51 @@ test("the steering menu sets adventure, strict language, languages, decades and 
   assert.equal((await profile())?.age, undefined);
 });
 
+test("what I learned: pin, hide and reset from the menu, and a pinned genre can be removed", async () => {
+  const { sent, say, press, profile, store } = setup();
+  const buttons = () => sent.at(-1)!.params.reply_markup.inline_keyboard.flat() as { text: string; callback_data: string }[];
+  const tap = (label: RegExp) => press(buttons().find((b) => label.test(b.text))!.callback_data);
+
+  await say("Googoosh");
+  const userId = (await profile())!.userId;
+  const rate = async (songId: string, artist: string, tags: string[], value: number) => {
+    await store.saveSongs(userId, [{ songId, track: { title: songId, artist, tags, externalIds: {} } }]);
+    await press(`r:${songId}:${value}`);
+  };
+  await rate("a1", "Loved", ["dreamy"], 5);
+  await rate("a2", "Loved", ["dreamy"], 5);
+  await rate("b1", "Hated", ["noise"], 1);
+
+  await say("/menu");
+  await tap(/What I learned/);
+  await tap(/Artists you seem/);
+  assert.ok(buttons().some((b) => b.text === "📌 Loved (+2.0)"));
+  await tap(/📌 Loved/);
+  assert.deepEqual((await profile())?.favoriteArtists, ["Googoosh", "Loved"]);
+  assert.ok(!buttons().some((b) => b.text.startsWith("📌")));
+
+  await tap(/Menu/);
+  await tap(/Styles you seem/);
+  await tap(/🔇/);
+  assert.deepEqual((await profile())?.mutedTags, ["dreamy"]);
+  await tap(/↩ dreamy/);
+  assert.equal((await profile())?.mutedTags, undefined);
+  await tap(/📌 dreamy/);
+  assert.deepEqual((await profile())?.genres, ["dreamy"]);
+
+  await tap(/Menu/);
+  await tap(/Menu/);
+  await tap(/Genres/);
+  await tap(/✅ dreamy/);
+  assert.deepEqual((await profile())?.genres, []);
+
+  await tap(/Menu/);
+  await tap(/What I learned/);
+  await tap(/Pushed down/);
+  await tap(/↩ Hated/);
+  assert.ok(!buttons().some((b) => b.text.startsWith("↩")));
+});
+
 test("retries when Telegram asks to wait, and never resends a message that may have arrived", async () => {
   const waits: number[] = [];
   let calls = 0;
