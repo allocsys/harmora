@@ -151,6 +151,12 @@ export class UnknownSongError extends Error {
   }
 }
 
+/** Preview links expire within minutes, so they are never stored. */
+function withoutPreview(track: Track): Track {
+  const { previewUrl: _expired, ...rest } = track;
+  return rest;
+}
+
 /** Same artist and title give the same id, whatever the spelling variant. */
 export function songId(track: TrackRef): string {
   return createHash("sha256").update(trackKey(track)).digest("base64url").slice(0, 16);
@@ -421,9 +427,22 @@ export class RecommendationEngine {
     // Calibration songs get no group: disliking one is not a complaint about new artists.
     await this.#store.saveSongs(
       userId,
-      songs.map(({ songId, track, group }) => (calibration ? { songId, track } : { songId, track, group })),
+      songs.map(({ songId, track, group }) =>
+        calibration ? { songId, track: withoutPreview(track) } : { songId, track: withoutPreview(track), group },
+      ),
     );
     return { songs, failures };
+  }
+
+  /**
+   * A fresh preview link for a song the listener was shown. Links expire within
+   * minutes, so none is kept: the one on a track only says a preview exists.
+   */
+  async previewFor(userId: UserId, id: string): Promise<{ url: string; title: string; artist: string } | undefined> {
+    const song = await this.#store.getSong(userId, id);
+    if (song === undefined) throw new UnknownSongError(id);
+    const url = await this.#registry.queryPreview(song.track);
+    return url === undefined ? undefined : { url, title: song.track.title, artist: song.track.artist };
   }
 
   async recordRating(userId: UserId, id: string, value: RatingValue): Promise<void> {
@@ -433,7 +452,7 @@ export class RecommendationEngine {
     const [, song] = await Promise.all([this.#profile(userId), this.#store.getSong(userId, id)]);
     if (song === undefined) throw new UnknownSongError(id);
 
-    let { track } = song;
+    let track = withoutPreview(song.track);
     if (track.tags.length === 0) {
       // Tags are what let one rating influence other artists. Best effort.
       const { items } = await this.#registry.queryTags(track);

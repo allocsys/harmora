@@ -113,3 +113,16 @@ test("track tags come from the album's genres, and overlapping artist searches a
   await Promise.all([deezer.artistTopTracks!("Ebi", 5), deezer.similarArtists!("Ebi", 5)]);
   assert.equal(paths.filter((p) => p === "/search/artist").length, 1);
 });
+
+test("previewUrl asks Deezer for the track again, so the link is fresh", async () => {
+  let n = 0;
+  const { provider, calls } = make({ "/track/42": () => ({ id: 42, preview: `https://prev.example/${++n}.mp3` }) });
+  const track = { title: "A", artist: "B", tags: [], externalIds: { deezer: "42" } };
+  assert.equal(await provider.previewUrl?.(track), "https://prev.example/1.mp3");
+  assert.equal(await provider.previewUrl?.(track), "https://prev.example/2.mp3");
+  assert.equal(calls.length, 2);
+  // Without a numeric Deezer id there is nothing to ask about.
+  assert.equal(await provider.previewUrl?.({ ...track, externalIds: {} }), undefined);
+  assert.equal(await provider.previewUrl?.({ ...track, externalIds: { deezer: "../x" } }), undefined);
+  assert.equal(calls.length, 2);
+});

@@ -21,6 +21,8 @@ export interface Provider {
   search?(query: string, limit: number): Promise<readonly Track[]>;
   /** Artists whose name is like `query`, best match first. */
   searchArtists?(query: string, limit: number): Promise<readonly Artist[]>;
+  /** A fresh link to the track's short audio preview. Such links expire within minutes, so ask when it is needed. */
+  previewUrl?(track: Track): Promise<string | undefined>;
 }
 
 /** Capabilities that return tracks and can therefore be merged and deduped. */
@@ -232,6 +234,22 @@ export class ProviderRegistry {
         externalIds: { ...b.externalIds, ...a.externalIds },
       }),
     );
+  }
+
+  /** A fresh preview link from the best provider that has one; a provider that fails is skipped. */
+  async queryPreview(track: Track): Promise<string | undefined> {
+    const entries = [...this.#entries.values()]
+      .filter((e) => typeof e.provider.previewUrl === "function")
+      .sort((a, b) => b.weight - a.weight);
+    for (const { provider } of entries) {
+      try {
+        const url = await provider.previewUrl?.(track);
+        if (url !== undefined) return url;
+      } catch {
+        // Try the next provider.
+      }
+    }
+    return undefined;
   }
 
   /** Tags for a track from all providers, deduped, best providers first. */

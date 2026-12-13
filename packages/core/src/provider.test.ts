@@ -141,3 +141,12 @@ test("different external IDs with the same names still merge by name; blank IDs 
   assert.equal(candidates.length, 2);
   assert.deepEqual(candidates[0]?.sources, ["a", "b"]);
 });
+
+test("a fresh preview comes from the best provider that has one; failures are skipped", async () => {
+  const registry = new ProviderRegistry();
+  registry.register({ id: "broken", previewUrl: async () => { throw new Error("down"); } }, { weight: 3 });
+  registry.register({ id: "none", previewUrl: async () => undefined }, { weight: 2 });
+  registry.register({ id: "good", previewUrl: async () => "https://prev.example/fresh.mp3" });
+  assert.equal(await registry.queryPreview(track("A", "B")), "https://prev.example/fresh.mp3");
+  assert.equal(await new ProviderRegistry().queryPreview(track("A", "B")), undefined);
+});

@@ -519,3 +519,26 @@ test("a taste check falls back to Persian styles when the region has no chart", 
   assert.ok(asked.includes("persian pop"));
   assert.equal(songs.length, 5);
 });
+
+test("previews are fetched fresh and never stored", async () => {
+  let n = 0;
+  const { engine, store } = setup({
+    id: "prev",
+    tracksByTag: async (tag) => [{ ...t(`${tag} act`, `${tag} song`, [tag]), previewUrl: "https://prev.example/old.mp3" }],
+    previewUrl: async () => `https://prev.example/fresh${++n}.mp3`,
+  });
+  const { userId } = await engine.createProfile({ genres: ["pop"] });
+  const { songs } = await engine.recommend(userId, { count: 1 });
+  const [song] = songs;
+  // The listener is shown the flag, the database never gets it.
+  assert.equal(song!.track.previewUrl, "https://prev.example/old.mp3");
+  assert.equal((await store.getSong(userId, song!.songId))!.track.previewUrl, undefined);
+  await engine.recordRating(userId, song!.songId, 4);
+  assert.equal((await store.listRatings(userId))[0]!.track.previewUrl, undefined);
+
+  const first = await engine.previewFor(userId, song!.songId);
+  assert.equal(first?.url, "https://prev.example/fresh1.mp3");
+  assert.deepEqual([first?.title, first?.artist], [song!.track.title, song!.track.artist]);
+  assert.equal((await engine.previewFor(userId, song!.songId))?.url, "https://prev.example/fresh2.mp3");
+  await assert.rejects(engine.previewFor(userId, "nope"), UnknownSongError);
+});

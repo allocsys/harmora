@@ -238,6 +238,13 @@ export function createDeezerProvider(options: DeezerOptions = {}): Provider {
       });
     },
 
+    async previewUrl(track: Track) {
+      const id = track.externalIds.deezer;
+      if (id === undefined || !/^\d+$/.test(id)) return undefined;
+      const body = await call(`/track/${id}`);
+      return isRecord(body) ? str(body.preview) : undefined;
+    },
+
     async search(query: string, limit: number) {
       return toTracks(await call("/search", { q: query, limit: checkLimit(limit) }));
     },

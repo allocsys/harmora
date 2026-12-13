@@ -5,6 +5,7 @@ import type { Provider } from "@harmora/core";
 import { InMemoryUserStore } from "@harmora/storage";
 import type { Update } from "./api.ts";
 import { createTelegramApi } from "./api.ts";
+import { asBattle, createBattle } from "./battle.ts";
 import { createBot } from "./bot.ts";
 import { seedFromLink } from "./seed.ts";
 import { createHttpServer } from "./server.ts";
@@ -691,7 +692,9 @@ test("a battle survives a restart, previews beat search links, neither crowns no
 
   await dispatch({ update_id: 1, message: { message_id: 1, from, chat, text: "/battle" } });
   assert.match(card().photo, /img\.example/);
-  assert.match(rows()[0][0].url, /prev\.example/);
+  // The expiring link itself is never put on a button.
+  assert.match(rows()[0][0].callback_data, /^v:/);
+  assert.equal(rows()[0][0].url, undefined);
   await press(rows()[1][0].callback_data);
   assert.match(caption(), /2 \/ 3/);
 
@@ -703,4 +706,125 @@ test("a battle survives a restart, previews beat search links, neither crowns no
   assert.match(caption(), /No champion/);
   const userId = (await store.findUserByAccount("telegram", "7"))!;
   assert.equal(await store.getSession(userId, "battle"), undefined);
+});
+
+/** A bot whose catalogue has one song per tag, each with a preview flag and a fresh link on request. */
+function battleBot(options: { failEdit?: () => boolean; freshPreview?: () => string | undefined } = {}) {
+  const registry = new ProviderRegistry();
+  registry.register({
+    id: "tags",
+    tracksByTag: async (tag) => [
+      {
+        title: `${tag} song`,
+        artist: `${tag} act`,
+        tags: [tag],
+        artworkUrl: `https://img.example/${tag}.jpg`,
+        previewUrl: "https://prev.example/stale.mp3",
+        externalIds: {},
+      },
+    ],
+    previewUrl: async () => (options.freshPreview ? options.freshPreview() : "https://prev.example/fresh.mp3"),
+  });
+  const sent: Record<string, any>[] = [];
+  const logged: string[] = [];
+  const store = new InMemoryUserStore();
+  let messageId = 0;
+  const dispatch = createBot({
+    api: async (method, params = {}) => {
+      // A call that fails never reaches the chat, so it isn't recorded.
+      if (method === "editMessageMedia" && options.failEdit?.()) throw new Error("Bad Request: boom");
+      sent.push({ method, ...params });
+      return { message_id: ++messageId };
+    },
+    engine: new RecommendationEngine({ registry, store, random: () => 0 }),
+    store,
+    log: (message) => void logged.push(message),
+  });
+  const from = { id: 7 };
+  const chat = { id: 7, type: "private" };
+  let id = 0;
+  const say = (text: string) => dispatch({ update_id: ++id, message: { message_id: id, from, chat, text } });
+  const press = (data: string, message_id: number) =>
+    dispatch({ update_id: ++id, callback_query: { id: `cb${id}`, from, data, message: { message_id, chat } } });
+  const cards = () => sent.filter((s) => s.method === "sendPhoto" || s.method === "editMessageMedia");
+  const caption = () => cards().at(-1)!.caption ?? cards().at(-1)!.media.caption;
+  const rows = () => cards().at(-1)!.reply_markup.inline_keyboard;
+  // Every call that reaches the chat hands out the next message id, in order.
+  const lastCardId = () => sent.findLastIndex((s) => s.method === "sendPhoto") + 1;
+  const answers = () => sent.filter((s) => s.method === "answerCallbackQuery");
+  return { say, press, sent, logged, store, caption, rows, lastCardId, answers };
+}
+
+test("a preview button asks for a fresh link and sends the audio; without one it says so", async () => {
+  let fresh: string | undefined = "https://prev.example/fresh.mp3";
+  const bot = battleBot({ freshPreview: () => fresh });
+  await bot.say("/battle");
+  const button = bot.rows()[0][0];
+  assert.match(button.callback_data, /^v:/);
+  await bot.press(button.callback_data, bot.lastCardId());
+  const audio = bot.sent.filter((s) => s.method === "sendAudio");
+  assert.equal(audio.length, 1);
+  assert.equal(audio[0]!.audio, "https://prev.example/fresh.mp3");
+  assert.equal(audio[0]!.chat_id, 7);
+
+  fresh = undefined;
+  await bot.press(button.callback_data, bot.lastCardId());
+  assert.equal(bot.sent.filter((s) => s.method === "sendAudio").length, 1);
+  assert.match(bot.answers().at(-1)!.text, /No preview/);
+  // A song nobody was shown is just expired.
+  await bot.press("v:unknownsong", bot.lastCardId());
+  assert.match(bot.answers().at(-1)!.text, /no longer know/);
+});
+
+test("a failed card edit doesn't strand a battle: the same tap shows it again, without rating twice", async () => {
+  let fail = false;
+  const bot = battleBot({ failEdit: () => (fail ? ((fail = false), true) : false) });
+  await bot.say("/battle");
+  const card = bot.lastCardId();
+  const pick = bot.rows()[1][0].callback_data;
+  fail = true;
+  await bot.press(pick, card);
+  assert.ok(bot.logged.some((l) => /boom/.test(l)));
+  assert.match(bot.caption(), /1 \/ 3/);
+  // The bracket moved on, so the stale card's tap just draws the current match.
+  await bot.press(pick, card);
+  assert.match(bot.caption(), /2 \/ 3/);
+  const userId = (await bot.store.findUserByAccount("telegram", "7"))!;
+  assert.equal((await bot.store.listRatings(userId)).length, 1);
+  // And play goes on from there.
+  await bot.press(bot.rows()[1][0].callback_data, card);
+  assert.match(bot.caption(), /3 \/ 3/);
+});
+
+test("starting a second battle ends the first one", async () => {
+  const bot = battleBot();
+  await bot.say("/battle");
+  const first = bot.lastCardId();
+  const oldPick = bot.rows()[1][0].callback_data;
+  await bot.say("/battle");
+  const second = bot.lastCardId();
+  assert.notEqual(first, second);
+  await bot.press(oldPick, first);
+  assert.match(bot.answers().at(-1)!.text, /match is over/);
+  const userId = (await bot.store.findUserByAccount("telegram", "7"))!;
+  assert.equal((await bot.store.listRatings(userId)).length, 0);
+  await bot.press(bot.rows()[1][0].callback_data, second);
+  assert.match(bot.caption(), /2 \/ 3/);
+});
+
+test("a restored bracket must still have a pair to play", () => {
+  const song = (n: number) => ({
+    songId: `s${n}`,
+    track: { title: `t${n}`, artist: `a${n}`, tags: [], externalIds: {} },
+    group: "wildcard",
+    score: 1,
+    reasons: [],
+  });
+  const battle = createBattle([1, 2, 3, 4].map(song) as never, "en")!;
+  const saved = JSON.parse(JSON.stringify(battle));
+  assert.ok(asBattle(saved));
+  assert.equal(asBattle({ ...saved, queue: saved.queue.slice(0, 1) }), undefined);
+  assert.equal(asBattle({ ...saved, queue: saved.queue.slice(0, 3) }), undefined);
+  assert.equal(asBattle({ ...saved, played: saved.matches }), undefined);
+  assert.equal(asBattle({ ...saved, over: true }), undefined);
 });

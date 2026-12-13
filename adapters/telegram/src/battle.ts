@@ -43,7 +43,11 @@ export function asBattle(value: unknown): Battle | undefined {
     typeof battle.played !== "number" ||
     typeof battle.matches !== "number" ||
     battle.champion !== undefined ||
-    battle.over === true
+    battle.over === true ||
+    // Mid-battle there is always a pair to play, and a round of whole pairs.
+    battle.queue.length < 2 ||
+    battle.queue.length % 2 !== 0 ||
+    battle.played >= battle.matches
   ) {
     return undefined;
   }
@@ -78,12 +82,14 @@ export function playMatch(battle: Battle, choice: "a" | "b" | "neither"): Recomm
   return winner;
 }
 
-function listen(label: string, { track }: Recommendation): Button {
-  // A real preview beats a search page; without one, YouTube search stands in.
-  const url =
-    track.previewUrl ??
-    `https://www.youtube.com/results?search_query=${encodeURIComponent(`${track.artist} ${track.title}`)}`;
-  return { text: label, url };
+function listen(label: string, { songId, track }: Recommendation): Button {
+  // Preview links expire within minutes, so the button asks for a fresh one when
+  // tapped; `previewUrl` only says one exists. Without it, YouTube search stands in.
+  if (track.previewUrl) return { text: label, callback_data: `v:${songId}` };
+  return {
+    text: label,
+    url: `https://www.youtube.com/results?search_query=${encodeURIComponent(`${track.artist} ${track.title}`)}`,
+  };
 }
 
 const name = ({ track }: Recommendation) => `${track.title} — ${track.artist}`;
