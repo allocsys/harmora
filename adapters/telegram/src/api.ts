@@ -33,6 +33,16 @@ export interface Button {
   readonly url?: string;
 }
 
+const MAX_RETRIES = 2;
+const MAX_RETRY_AFTER_S = 30;
+/** Failures where the request never reached Telegram, so sending again can't duplicate it. */
+const NOT_SENT = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT"]);
+
+function neverSent(error: unknown): boolean {
+  const cause = (error as { cause?: { code?: unknown } } | undefined)?.cause;
+  return typeof cause?.code === "string" && NOT_SENT.has(cause.code);
+}
+
 /** Calls a Bot API method and resolves with its `result`. */
 export type TelegramApi = (method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<unknown>;
 
@@ -40,21 +50,38 @@ export function createTelegramApi(
   token: string,
   baseUrl = "https://api.telegram.org",
   doFetch: typeof fetch = globalThis.fetch,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((done) => setTimeout(done, ms)),
 ): TelegramApi {
   return async (method, params = {}, timeoutMs = 15_000) => {
-    // The URL contains the token, so it must never reach an error message.
-    const response = await doFetch(`${baseUrl}/bot${token}/${method}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(params),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const body = (await response.json().catch(() => undefined)) as
-      | { ok?: boolean; result?: unknown; description?: string }
-      | undefined;
-    if (body?.ok !== true) {
+    // Edits can safely be repeated; new messages only if the first never left.
+    const repeatable = method.startsWith("edit") || method.startsWith("set");
+    for (let attempt = 0; ; attempt++) {
+      let response: Response;
+      try {
+        // The URL contains the token, so it must never reach an error message.
+        response = await doFetch(`${baseUrl}/bot${token}/${method}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(params),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      } catch (error) {
+        const network = error instanceof TypeError && (repeatable || neverSent(error));
+        if (!network || attempt >= MAX_RETRIES) throw error;
+        await sleep(500 * 2 ** attempt);
+        continue;
+      }
+      const body = (await response.json().catch(() => undefined)) as
+        | { ok?: boolean; result?: unknown; description?: string; parameters?: { retry_after?: number } }
+        | undefined;
+      if (body?.ok === true) return body.result;
+      // Telegram rejected the call without acting on it, and says when to try again.
+      const wait = body?.parameters?.retry_after;
+      if (wait !== undefined && wait <= MAX_RETRY_AFTER_S && attempt < MAX_RETRIES) {
+        await sleep(wait * 1000);
+        continue;
+      }
       throw new Error(`Telegram ${method} failed: ${body?.description ?? `HTTP ${response.status}`}`);
     }
-    return body.result;
   };
 }

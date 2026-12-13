@@ -49,6 +49,12 @@ export interface StoredRating extends StoredSong {
   readonly ratedAt: number;
 }
 
+export interface RatingFilter {
+  readonly group?: RecommendationGroup;
+  /** Only ratings made after this time. */
+  readonly after?: number;
+}
+
 /**
  * Persistence port. Implementations live outside core (see @harmora/storage).
  * All user data must be removable through `deleteUser`.
@@ -62,7 +68,7 @@ export interface UserStore {
   getSong(userId: UserId, songId: string): Promise<StoredSong | undefined>;
   /** Replaces any earlier rating of the same song. */
   saveRating(userId: UserId, rating: StoredRating): Promise<void>;
-  listRatings(userId: UserId): Promise<readonly StoredRating[]>;
+  listRatings(userId: UserId, filter?: RatingFilter): Promise<readonly StoredRating[]>;
   /** Removes the profile, songs, ratings and linked accounts. */
   deleteUser(userId: UserId): Promise<void>;
   /** Links a platform account (e.g. "telegram", "12345") to a user. */

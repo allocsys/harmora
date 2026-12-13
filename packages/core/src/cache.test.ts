@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { withCache } from "./index.ts";
+import { withCache, withStoredArtistInfo } from "./index.ts";
 import type { CacheOptions, Provider } from "./index.ts";
 
 function setup(options: CacheOptions = {}) {
@@ -55,4 +55,20 @@ test("drops the least recently used entry and keeps the provider shape", async (
   assert.equal(provider.id, "inner");
   assert.equal(provider.similarTracks, undefined);
   assert.throws(() => withCache(provider, { ttlMs: 0 }), RangeError);
+});
+
+test("stored artist info is reused, including unknown artists, and survives a broken store", async () => {
+  let calls = 0;
+  const provider = { id: "p", artistInfo: async () => void calls++ };
+  const saved = new Map<string, { info: null; fetchedAt: number }>();
+  const stored = withStoredArtistInfo(provider, {
+    get: async (key) => saved.get(key),
+    set: async (key, _info, fetchedAt) => void saved.set(key, { info: null, fetchedAt }),
+  });
+  await stored.artistInfo!("Ebi");
+  await stored.artistInfo!("ebi");
+  assert.equal(calls, 1);
+  const broken = async (): Promise<never> => Promise.reject(new Error("down"));
+  await withStoredArtistInfo(provider, { get: broken, set: broken }).artistInfo!("Ebi");
+  assert.equal(calls, 2);
 });

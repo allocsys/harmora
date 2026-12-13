@@ -7,10 +7,10 @@
  */
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { ProviderRegistry, RecommendationEngine, withCache } from "@harmora/core";
-import type { UserStore } from "@harmora/core";
+import { ProviderRegistry, RecommendationEngine, withCache, withStoredArtistInfo } from "@harmora/core";
+import type { ArtistInfoStore, Provider, UserStore } from "@harmora/core";
 import { createDeezerProvider, createMusicBrainzProvider } from "@harmora/providers";
-import { InMemoryUserStore, PostgresUserStore } from "@harmora/storage";
+import { InMemoryUserStore, PostgresArtistInfoStore, PostgresUserStore } from "@harmora/storage";
 import pg from "pg";
 import { createTelegramApi } from "./api.ts";
 import type { Update } from "./api.ts";
@@ -27,6 +27,7 @@ const publicUrl = (env("WEBHOOK_URL") ?? env("RENDER_EXTERNAL_URL"))?.replace(/\
 const port = Number(env("PORT") ?? 3000);
 
 let store: UserStore;
+let artistInfo: ArtistInfoStore | undefined;
 const databaseUrl = env("DATABASE_URL");
 if (databaseUrl) {
   const pool = new pg.Pool({ connectionString: databaseUrl, max: 5 });
@@ -35,6 +36,7 @@ if (databaseUrl) {
   const postgres = new PostgresUserStore(pool);
   await postgres.migrate();
   store = postgres;
+  artistInfo = new PostgresArtistInfoStore(pool);
 } else {
   console.warn("DATABASE_URL is not set: user data is kept in memory and lost on restart.");
   store = new InMemoryUserStore();
@@ -43,7 +45,10 @@ if (databaseUrl) {
 const registry = new ProviderRegistry();
 registry.register(withCache(createDeezerProvider()), { weight: 2 });
 const userAgent = env("MUSICBRAINZ_USER_AGENT") ?? "Harmora/0.1 (https://github.com/allocsys/harmora)";
-registry.register(withCache(createMusicBrainzProvider({ userAgent })));
+// No tag search: it queues behind MusicBrainz's one request a second and holds up suggestions.
+const { tracksByTag: _unused, ...musicBrainz }: Provider = createMusicBrainzProvider({ userAgent });
+const stored = artistInfo ? withStoredArtistInfo(musicBrainz, artistInfo) : musicBrainz;
+registry.register(withCache(stored, { ttlByCapability: { artistInfo: 24 * 60 * 60 * 1000 } }));
 
 const api = createTelegramApi(token, env("TELEGRAM_API_URL"));
 const dispatch = createBot({ api, engine: new RecommendationEngine({ registry, store }), store });

@@ -8,6 +8,9 @@ import type { Lang } from "./text.ts";
 const PLATFORM = "telegram";
 const SONGS_PER_REQUEST = 8;
 const MAX_DECKS = 500;
+/** Searches one person may start per window: each costs many data-source requests. */
+const MAX_SEARCHES = 10;
+const SEARCH_WINDOW_MS = 60_000;
 const MAX_ARTISTS = 50;
 const MAX_NAME_LENGTH = 100;
 /** Shown for songs without a cover, so every card is a photo and keeps its size. */
@@ -96,6 +99,9 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
   // In memory only: after a restart, "next" simply fetches a fresh batch.
   const decks = new Map<string, Deck>();
 
+  const searching = new Set<number>();
+  const searches = new Map<number, number[]>();
+
   async function edit(method: string, chatId: number, messageId: number, content: Record<string, unknown>): Promise<void> {
     try {
       await api(method, { chat_id: chatId, message_id: messageId, ...content });
@@ -152,7 +158,26 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
   /** With `cardId`, the new batch takes over that card instead of arriving as a new message. */
   const menu = createMenu({ engine, send, edit, ensureProfile, langOf });
 
-  async function suggest(chatId: number, user: TelegramUser, mood: string, cardId?: number): Promise<void> {
+  /**
+   * `release` lets this person's next updates run while the search goes on, so
+   * ratings and paging don't wait for it. Only one search runs at a time.
+   */
+  async function suggest(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number): Promise<void> {
+    const now = Date.now();
+    const recent = (searches.get(user.id) ?? []).filter((at) => now - at < SEARCH_WINDOW_MS);
+    if (searching.has(user.id) || recent.length >= MAX_SEARCHES) {
+      return void (await send(chatId, TEXT[langOf(user)].busy));
+    }
+    searching.add(user.id);
+    searches.set(user.id, [...recent, now]);
+    try {
+      await search(chatId, user, release, mood, cardId);
+    } finally {
+      searching.delete(user.id);
+    }
+  }
+
+  async function search(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number): Promise<void> {
     const lang = langOf(user);
     const profile = await findProfile(user);
     const nothingToGoOn =
@@ -175,6 +200,7 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
     } else {
       messageId = ((await send(chatId, TEXT[lang].searching)) as { message_id: number }).message_id;
     }
+    release();
     let result;
     try {
       result = await engine.recommend(profile.userId, {
@@ -192,6 +218,8 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
       throw error;
     }
     const { songs, failures } = result;
+    // They may have erased their data while we searched.
+    if (!(await findProfile(user))) return;
     for (const failure of failures) {
       const { error } = failure;
       log(`${failure.providerId}: ${error instanceof Error ? error.message : String(error)}`);
@@ -217,7 +245,7 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
     await api("deleteMessage", { chat_id: chatId, message_id: messageId }).catch(() => {});
   }
 
-  async function onMessage(message: Message, user: TelegramUser, text: string): Promise<void> {
+  async function onMessage(message: Message, user: TelegramUser, text: string, release: () => void): Promise<void> {
     const chatId = message.chat.id;
     const lang = langOf(user);
     const t = TEXT[lang];
@@ -242,7 +270,7 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
     } else if (command === "menu") {
       await menu.open(chatId, user);
     } else if (command === "suggest") {
-      await suggest(chatId, user, argument.slice(0, MAX_NAME_LENGTH));
+      await suggest(chatId, user, release, argument.slice(0, MAX_NAME_LENGTH));
     } else if (command === "avoid") {
       const names = parseNames(argument);
       if (names.length === 0) return void (await send(chatId, t.avoidUsage));
@@ -263,7 +291,7 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
     }
   }
 
-  async function onCallback(query: CallbackQuery): Promise<void> {
+  async function onCallback(query: CallbackQuery, release: () => void): Promise<void> {
     const t = TEXT[langOf(query.from)];
     const answer = (text?: string) =>
       api("answerCallbackQuery", { callback_query_id: query.id, ...(text ? { text } : {}) });
@@ -282,7 +310,7 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
         deck.asking = false;
         return showCard(chatId, messageId, deck);
       }
-      return suggest(chatId, query.from, "", query.message?.photo ? messageId : undefined);
+      return suggest(chatId, query.from, release, "", query.message?.photo ? messageId : undefined);
     }
 
     if (data.startsWith("m:")) {
@@ -303,11 +331,11 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
     }
 
     const match = /^r:([\w-]+):([1-5])$/.exec(data);
-    const profile = await findProfile(query.from);
-    if (!match?.[1] || !profile) return void (await answer(t.expired));
+    const userId = await store.findUserByAccount(PLATFORM, String(query.from.id));
+    if (!match?.[1] || userId === undefined) return void (await answer(t.expired));
     const value = Number(match[2]) as RatingValue;
     try {
-      await engine.recordRating(profile.userId, match[1], value);
+      await engine.recordRating(userId, match[1], value);
     } catch (error) {
       if (error instanceof UnknownSongError) return void (await answer(t.expired));
       throw error;
@@ -319,21 +347,21 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
     // Rating a song moves on to the next one.
     if (deck.songs[deck.index]?.songId === match[1] && deck.index < deck.songs.length - 1) deck.index++;
     // The engine says when new artists keep getting low ratings; the question goes on the card.
-    const due = (await engine.proxyFeedback(profile.userId)).due;
+    const due = (await engine.proxyFeedback(userId)).due;
     deck.asking = due;
     await showCard(chatId, messageId, deck);
     // Recorded only after the question was shown, so a failed edit asks again later.
-    if (due) await engine.answerProxyFeedback(profile.userId);
+    if (due) await engine.answerProxyFeedback(userId);
   }
 
-  async function handle(update: Update): Promise<void> {
+  async function handle(update: Update, release: () => void): Promise<void> {
     const query = update.callback_query;
     const message = update.message;
     try {
-      if (query) await onCallback(query);
+      if (query) await onCallback(query, release);
       // Private chats only: a profile belongs to one person.
       else if (message?.from && message.chat.type === "private" && message.text) {
-        await onMessage(message, message.from, message.text.trim());
+        await onMessage(message, message.from, message.text.trim(), release);
       }
     } catch (error) {
       log(`update ${update.update_id}: ${error instanceof Error ? error.message : String(error)}`);
@@ -346,10 +374,14 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
   /** Processes an update; never rejects. */
   return function dispatch(update: Update): Promise<void> {
     const key = update.callback_query?.from.id ?? update.message?.from?.id ?? 0;
-    const next = (queues.get(key) ?? Promise.resolve()).then(() => handle(update));
-    queues.set(key, next);
-    return next.finally(() => {
-      if (queues.get(key) === next) queues.delete(key);
+    let release = () => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const done = (queues.get(key) ?? Promise.resolve()).then(() => handle(update, release));
+    const slot = Promise.race([done, released]);
+    queues.set(key, slot);
+    void slot.finally(() => {
+      if (queues.get(key) === slot) queues.delete(key);
     });
+    return done;
   };
 }
