@@ -339,6 +339,7 @@ function mergeTracks(a: Track, b: Track): Track {
   const language = a.language ?? b.language;
   const year = a.year ?? b.year;
   const artworkUrl = a.artworkUrl ?? b.artworkUrl;
+  const album = a.album ?? b.album;
   const previewUrl = a.previewUrl ?? b.previewUrl;
   return {
     title: a.title,
@@ -348,6 +349,7 @@ function mergeTracks(a: Track, b: Track): Track {
     ...(language !== undefined ? { language } : {}),
     ...(year !== undefined ? { year } : {}),
     ...(artworkUrl !== undefined ? { artworkUrl } : {}),
+    ...(album !== undefined ? { album } : {}),
     ...(previewUrl !== undefined ? { previewUrl } : {}),
     externalIds: { ...b.externalIds, ...a.externalIds },
   };
