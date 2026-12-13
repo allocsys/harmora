@@ -52,10 +52,15 @@ test("onboards, saves favorites, suggests songs and records a rating", async () 
 
   sent.length = 0;
   await say("/suggest@HarmoraBot");
-  // One message for the whole batch: sent once, then edited.
-  assert.equal(sent.filter((s) => s.method === "sendMessage").length, 1);
-  const first = sent.at(-1)!;
-  assert.equal(first.method, "editMessageText", texts().join("\n"));
+  // The "searching" note is replaced by one photo card for the whole batch.
+  assert.deepEqual(
+    sent.map((s) => s.method),
+    ["sendMessage", "sendPhoto", "deleteMessage"],
+    texts().join("\n"),
+  );
+  const first = sent[1]!;
+  // The fake provider has no covers, so the placeholder is used.
+  assert.match(first.params.photo, /cover\.png$/);
   const [link, rating, nav] = first.params.reply_markup.inline_keyboard;
   assert.match(link[0].url, /^https:\/\/www\.youtube\.com\/results\?search_query=/);
   assert.equal(rating.length, 5);
@@ -66,12 +71,44 @@ test("onboards, saves favorites, suggests songs and records a rating", async () 
   await press(rating[4].callback_data);
   const userId = (await profile())!.userId;
   assert.equal((await store.listRatings(userId))[0]?.value, 5);
-  assert.match(sent.at(-1)!.params.text, /\n2 \/ \d+$/);
+  assert.equal(sent.at(-1)!.method, "editMessageMedia");
+  assert.match(sent.at(-1)!.params.media.caption, /\n2 \/ \d+$/);
 
   await press("p:0");
   assert.equal(sent.at(-1)!.params.reply_markup.inline_keyboard[1][4].text, "✅ 5");
   await press("r:unknown:3");
   assert.match(texts().at(-1)!, /no longer know/);
+});
+
+test("a cover Telegram cannot load is replaced by the placeholder", async () => {
+  const covered: Provider = {
+    ...provider,
+    artistTopTracks: async (artist) => [
+      { title: `${artist} hit`, artist, tags: [], externalIds: {}, artworkUrl: "https://example.com/broken.jpg" },
+    ],
+  };
+  const photos: string[] = [];
+  const registry = new ProviderRegistry();
+  registry.register(covered);
+  const store = new InMemoryUserStore();
+  const dispatch = createBot({
+    api: async (method, params = {}) => {
+      if (method === "sendPhoto") {
+        photos.push(String(params.photo));
+        if (photos.length === 1) throw new Error("Telegram sendPhoto failed: Bad Request: failed to get HTTP URL content");
+      }
+      return { message_id: 100 };
+    },
+    engine: new RecommendationEngine({ registry, store, random: () => 0 }),
+    store,
+    log: () => {},
+  });
+  const from = { id: 7 };
+  const chat = { id: 7, type: "private" };
+  await dispatch({ update_id: 1, message: { message_id: 1, from, chat, text: "Googoosh" } });
+  await dispatch({ update_id: 2, message: { message_id: 2, from, chat, text: "/suggest" } });
+  assert.equal(photos[0], "https://example.com/broken.jpg");
+  assert.match(photos[1]!, /cover\.png$/);
 });
 
 test("low ratings on new artists ask once what is wrong and keep the answer", async () => {

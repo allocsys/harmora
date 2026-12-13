@@ -9,6 +9,8 @@ const SONGS_PER_REQUEST = 8;
 const MAX_DECKS = 500;
 const MAX_ARTISTS = 50;
 const MAX_NAME_LENGTH = 100;
+/** Shown for songs without a cover, so every card is a photo and keeps its size. */
+const PLACEHOLDER_COVER = "https://raw.githubusercontent.com/allocsys/harmora/main/adapters/telegram/assets/cover.png";
 
 export interface BotOptions {
   readonly api: TelegramApi;
@@ -45,7 +47,7 @@ interface Deck {
 
 const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-/** The text, cover and buttons of the song the deck is on. */
+/** The cover, caption and buttons of the song the deck is on. */
 function card(deck: Deck) {
   const { songs, index, lang, ratings } = deck;
   const song = songs[index]!;
@@ -62,14 +64,12 @@ function card(deck: Deck) {
       : { text: t.more, callback_data: "go" },
   );
   return {
-    text:
+    photo: track.artworkUrl ?? PLACEHOLDER_COVER,
+    caption:
       `<b>${escapeHtml(track.title)}</b>\n${escapeHtml(track.artist)}\n\n` +
       (reason ? `<i>${escapeHtml(describeReason(reason, lang))}</i>\n` : "") +
       `${index + 1} / ${songs.length}`,
     parse_mode: "HTML",
-    link_preview_options: track.artworkUrl
-      ? { url: track.artworkUrl, prefer_large_media: true, show_above_text: true }
-      : { is_disabled: true },
     reply_markup: {
       inline_keyboard: [
         [{ text: t.listen, url: `https://www.youtube.com/results?search_query=${query}` }],
@@ -88,13 +88,36 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
   // In memory only: after a restart, "next" simply fetches a fresh batch.
   const decks = new Map<string, Deck>();
 
-  async function edit(chatId: number, messageId: number, content: Record<string, unknown>): Promise<void> {
+  async function edit(method: string, chatId: number, messageId: number, content: Record<string, unknown>): Promise<void> {
     try {
-      await api("editMessageText", { chat_id: chatId, message_id: messageId, ...content });
+      await api(method, { chat_id: chatId, message_id: messageId, ...content });
     } catch (error) {
       // Tapping the same button twice changes nothing, which Telegram reports as an error.
       if (!(error instanceof Error && error.message.includes("not modified"))) throw error;
     }
+  }
+
+  /** Runs a call with the card's cover; if Telegram can't load it, again with the placeholder. */
+  async function withCover<T>(cover: string, call: (cover: string) => Promise<T>): Promise<T> {
+    try {
+      return await call(cover);
+    } catch (error) {
+      const unloadable =
+        error instanceof Error && /HTTP URL|web page content|WEBPAGE_|IMAGE_PROCESS|PHOTO_/i.test(error.message);
+      if (!unloadable || cover === PLACEHOLDER_COVER) throw error;
+      return call(PLACEHOLDER_COVER);
+    }
+  }
+
+  /** Swaps the photo in place, so the card never collapses between songs. */
+  async function showCard(chatId: number, messageId: number, deck: Deck): Promise<void> {
+    const { photo, caption, parse_mode, reply_markup } = card(deck);
+    await withCover(photo, (media) =>
+      edit("editMessageMedia", chatId, messageId, {
+        media: { type: "photo", media, caption, parse_mode },
+        reply_markup,
+      }),
+    );
   }
 
   const send = (chatId: number, text: string, buttons?: Button[][]) =>
@@ -146,12 +169,17 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
     }
     if (songs.length === 0) {
       const text = failures.length > 0 ? TEXT[lang].trouble : TEXT[lang].nothing;
-      return void (await edit(chatId, messageId, { text }));
+      return void (await edit("editMessageText", chatId, messageId, { text }));
     }
     const deck: Deck = { songs, ratings: new Map(), lang, index: 0 };
+    // A text message can't become a photo, so the card is a new message.
+    const { photo, ...content } = card(deck);
+    const sent = (await withCover(photo, (cover) => api("sendPhoto", { chat_id: chatId, photo: cover, ...content }))) as {
+      message_id: number;
+    };
     if (decks.size >= MAX_DECKS) decks.delete(decks.keys().next().value!);
-    decks.set(`${chatId}:${messageId}`, deck);
-    await edit(chatId, messageId, card(deck));
+    decks.set(`${chatId}:${sent.message_id}`, deck);
+    await api("deleteMessage", { chat_id: chatId, message_id: messageId }).catch(() => {});
   }
 
   async function onMessage(message: Message, user: TelegramUser, text: string): Promise<void> {
@@ -212,7 +240,7 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
       const index = Number(page?.[1]);
       if (deck && page && index < deck.songs.length) {
         deck.index = index;
-        return void (await edit(chatId, messageId, card(deck)));
+        return showCard(chatId, messageId, deck);
       }
       return suggest(chatId, query.from, "");
     }
@@ -224,7 +252,7 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
       await engine.answerProxyFeedback(profile.userId, complaint as ProxyComplaint);
       await answer();
       if (chatId === undefined || messageId === undefined) return;
-      return edit(chatId, messageId, { text: t.complaintSaved });
+      return edit("editMessageText", chatId, messageId, { text: t.complaintSaved });
     }
 
     const match = /^r:([\w-]+):([1-5])$/.exec(data);
@@ -243,7 +271,7 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
     deck.ratings.set(match[1], value);
     // Rating a song moves on to the next one.
     if (deck.songs[deck.index]?.songId === match[1] && deck.index < deck.songs.length - 1) deck.index++;
-    await edit(chatId, messageId, card(deck));
+    await showCard(chatId, messageId, deck);
     await askIfDue(chatId, profile.userId, deck.lang);
   }
 
