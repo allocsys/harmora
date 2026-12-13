@@ -36,6 +36,9 @@ export interface ProxyFeedback {
   readonly note?: string;
 }
 
+/** How far suggestions may stray from what the listener already likes. */
+export type Adventure = "familiar" | "balanced" | "adventurous";
+
 /** What a listener tells us up front. Everything is optional: collect only what helps. */
 export interface ProfileInput {
   readonly age?: number;
@@ -51,6 +54,12 @@ export interface ProfileInput {
   readonly favoriteArtists?: readonly string[];
   readonly favoriteTracks?: readonly TrackRef[];
   readonly avoidArtists?: readonly string[];
+  /** Default `balanced`. */
+  readonly adventure?: Adventure;
+  /** Hide songs known to be in a language outside `languages`. */
+  readonly strictLanguage?: boolean;
+  /** Decades the listener likes most, as their first year (1990 is the nineties). */
+  readonly decades?: readonly number[];
   /** Set through the engine's feedback methods, not by hand. */
   readonly proxyFeedback?: ProxyFeedback;
 }
