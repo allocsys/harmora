@@ -123,6 +123,19 @@ export interface TasteBreadth {
   readonly top: { readonly name: string; readonly share: number };
 }
 
+/** Songs the listener likes, sorted three ways. See `collections`. */
+export interface Collections {
+  /** Rated 4 or 5, suggested as songs by artists new to them. */
+  readonly newArtists: readonly LikedSong[];
+  /** Named by the listener, never rated. */
+  readonly unrated: readonly LikedSong[];
+  /** Rated 4 or 5 and not widely known. */
+  readonly gems: readonly LikedSong[];
+}
+
+/** Below this, a song counts as a hidden gem. */
+const GEM_POPULARITY = 0.35;
+
 /** Songs rated this long ago count as ones to hear again. */
 const REDISCOVER_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 const MIN_BREADTH_SONGS = 5;
@@ -664,6 +677,20 @@ export class RecommendationEngine {
       if (!songs.has(r.songId)) songs.set(r.songId, { songId: r.songId, track: r.track });
     }
     return [...songs.values()];
+  }
+
+  /** The liked songs sorted three ways, from ratings and the songs the listener named. */
+  async collections(userId: UserId): Promise<Collections> {
+    const profile = await this.#profile(userId);
+    const ratings = await this.#store.listRatings(userId);
+    const liked = ratings.filter((r) => r.value >= 4).sort((a, b) => b.ratedAt - a.ratedAt);
+    const song = ({ songId: id, track }: StoredRating): LikedSong => ({ songId: id, track });
+    const rated = new Set(ratings.map((r) => r.songId));
+    return {
+      newArtists: liked.filter((r) => r.group === "proxy").map(song),
+      unrated: profile.favoriteTracks.map((track) => ({ songId: songId(track), track })).filter((s) => !rated.has(s.songId)),
+      gems: liked.filter((r) => r.track.popularity !== undefined && r.track.popularity < GEM_POPULARITY).map(song),
+    };
   }
 
   /**

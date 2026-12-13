@@ -1173,3 +1173,35 @@ test("the bubble score screen asks for more liked songs first, and is reachable 
   assert.match(String(sent.at(-1)!.params.text), /Rate at least 5 songs/);
   assert.deepEqual(sent.at(-1)!.params.reply_markup.inline_keyboard.flat().map((b: any) => b.callback_data), ["m:i"]);
 });
+
+test("collections list songs by group, and export sends the whole list as plain text", async () => {
+  const { sent, say, press, store, profile } = setup();
+  await say("Googoosh");
+  const userId = (await profile())!.userId;
+  await press("m:c");
+  assert.match(String(sent.at(-1)!.params.text), /Your songs, sorted/);
+  const data = () => sent.at(-1)!.params.reply_markup.inline_keyboard.flat().map((b: any) => b.callback_data);
+  assert.deepEqual(data(), ["m:cv:n", "m:cv:u", "m:cv:g", "m:m"]);
+  await press("m:cv:n");
+  assert.match(String(sent.at(-1)!.params.text), /Nothing here yet/);
+  assert.deepEqual(data(), ["m:c"], "nothing to export yet");
+
+  for (let n = 1; n <= 30; n++) {
+    await store.saveRating(userId, { songId: `s${n}`, track: { artist: `Artist ${n}`, title: `Song ${n}`, tags: [], externalIds: {} }, value: 5, ratedAt: n, group: "proxy" });
+  }
+  await press("m:cv:n");
+  assert.match(String(sent.at(-1)!.params.text), /1\. Artist 30 - Song 30/);
+  assert.match(String(sent.at(-1)!.params.text), /and 5 more/);
+  assert.deepEqual(data(), ["m:x:n", "m:c"]);
+
+  sent.length = 0;
+  await press("m:x:n");
+  const lines = sent.filter((s) => s.method === "sendMessage").flatMap((s) => String(s.params.text).split("\n"));
+  assert.equal(lines.length, 30, "every song, not just the ones shown");
+  assert.equal(lines[0], "Artist 30 - Song 30");
+  assert.ok(!sent.some((s) => s.method === "editMessageText"), "the screen stays as it was");
+
+  // The liked list has the same export.
+  await press("m:s:0");
+  assert.ok(data().includes("m:x:s"));
+});
