@@ -7,6 +7,8 @@ export type ArtistKey = (name: string) => string;
 export interface AliasResolution {
   readonly keyOf: ArtistKey;
   readonly failures: readonly ProviderFailure[];
+  /** The spelling groups learned by this call's lookups, to be remembered for next time. */
+  readonly learned: readonly (readonly string[])[];
 }
 
 export interface AliasOptions {
@@ -17,6 +19,8 @@ export interface AliasOptions {
    * background (a cached provider keeps their answers for next time).
    */
   readonly timeoutMs: number;
+  /** Spelling groups learned earlier. Names they cover are not looked up again. */
+  readonly known?: readonly (readonly string[])[];
 }
 
 /** Without alias data, two names are the same artist only if they normalize equally. */
@@ -38,9 +42,15 @@ export async function resolveArtistKeys(
     const key = normalizeText(name);
     if (key !== "" && !wanted.has(key)) wanted.set(key, name);
   }
-  const lookups = [...wanted.values()].slice(0, Math.max(0, options.maxLookups));
+  const known = (options.known ?? []).map((group) => group.map(normalizeText).filter((key) => key !== ""));
+  const covered = new Set(known.flat());
+  const lookups = [...wanted.entries()]
+    .filter(([key]) => !covered.has(key))
+    .map(([, name]) => name)
+    .slice(0, Math.max(0, options.maxLookups));
 
   const groups: string[][] = [];
+  const learned: string[][] = [];
   const failures: ProviderFailure[] = [];
   let open = true;
   const pending = lookups.map(async (name) => {
@@ -48,7 +58,11 @@ export async function resolveArtistKeys(
       const result = await registry.queryArtistInfo(name);
       if (!open) return;
       failures.push(...result.failures);
-      if (result.info) groups.push([name, result.info.name, ...result.info.aliases]);
+      if (result.info) {
+        const group = [name, result.info.name, ...result.info.aliases];
+        groups.push(group);
+        if (group.length > 1) learned.push(group);
+      }
     } catch {
       // Aliases are an improvement, never a requirement.
     }
@@ -73,7 +87,7 @@ export async function resolveArtistKeys(
     parent.set(key, root);
     return root;
   };
-  for (const group of groups) {
+  for (const group of [...known, ...groups]) {
     const keys = group.map(normalizeText).filter((key) => key !== "");
     for (const key of keys) if (!parent.has(key)) parent.set(key, key);
     const first = keys[0];
@@ -90,5 +104,6 @@ export async function resolveArtistKeys(
       return parent.has(key) ? find(key) : key;
     },
     failures,
+    learned,
   };
 }
