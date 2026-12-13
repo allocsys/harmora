@@ -88,7 +88,7 @@ function predict(users: readonly EvaluationUser[], options: EvaluationOptions): 
     const out: Prediction[] = [];
     ratings.forEach((rating, i) => {
       // A rating marked "only this song" is a correction, not a sign of taste.
-      if (rating.onlySong === true || i < minHistory) return;
+      if (rating.onlySong === true || rating.guilty === true || i < minHistory) return;
       const position = i / ratings.length;
       if (position < from || position >= to) return;
       const taste = buildTaste(profile, ratings.slice(0, i), artistKey);

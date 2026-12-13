@@ -50,6 +50,7 @@ const SCHEMA = [
   `ALTER TABLE harmora_songs ADD COLUMN IF NOT EXISTS seen_at timestamptz NOT NULL DEFAULT now()`,
   `ALTER TABLE harmora_ratings ADD COLUMN IF NOT EXISTS kind text`,
   `ALTER TABLE harmora_ratings ADD COLUMN IF NOT EXISTS only_song boolean NOT NULL DEFAULT false`,
+  `ALTER TABLE harmora_ratings ADD COLUMN IF NOT EXISTS guilty boolean NOT NULL DEFAULT false`,
 ];
 
 /** Unrated songs kept per person, newest first. */
@@ -136,16 +137,16 @@ export class PostgresUserStore implements UserStore {
   async saveRating(userId: UserId, rating: StoredRating): Promise<void> {
     await this.#forUser(
       userId,
-      `INSERT INTO harmora_ratings (user_id, song_id, track, value, rated_at, kind, only_song) VALUES ($1, $2, $3, $4, $5, $6, $7)
+      `INSERT INTO harmora_ratings (user_id, song_id, track, value, rated_at, kind, only_song, guilty) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        ON CONFLICT (user_id, song_id)
-       DO UPDATE SET track = EXCLUDED.track, value = EXCLUDED.value, rated_at = EXCLUDED.rated_at, kind = EXCLUDED.kind, only_song = EXCLUDED.only_song`,
-      [userId, rating.songId, JSON.stringify(rating.track), rating.value, rating.ratedAt, rating.group ?? null, rating.onlySong ?? false],
+       DO UPDATE SET track = EXCLUDED.track, value = EXCLUDED.value, rated_at = EXCLUDED.rated_at, kind = EXCLUDED.kind, only_song = EXCLUDED.only_song, guilty = EXCLUDED.guilty`,
+      [userId, rating.songId, JSON.stringify(rating.track), rating.value, rating.ratedAt, rating.group ?? null, rating.onlySong ?? false, rating.guilty ?? false],
     );
   }
 
   async listRatings(userId: UserId, { group, after }: RatingFilter = {}): Promise<readonly StoredRating[]> {
     const rows = await this.#rows(
-      `SELECT song_id, track, value, rated_at, kind, only_song FROM harmora_ratings
+      `SELECT song_id, track, value, rated_at, kind, only_song, guilty FROM harmora_ratings
        WHERE user_id = $1 AND ($2::text IS NULL OR kind = $2) AND ($3::bigint IS NULL OR rated_at > $3)
        ORDER BY rated_at, song_id`,
       [userId, group ?? null, after !== undefined && Number.isFinite(after) ? after : null],
@@ -158,6 +159,7 @@ export class PostgresUserStore implements UserStore {
       ratedAt: Number(row.rated_at),
       ...groupOf(row.kind),
       ...(row.only_song === true ? { onlySong: true } : {}),
+      ...(row.guilty === true ? { guilty: true } : {}),
     }));
   }
 

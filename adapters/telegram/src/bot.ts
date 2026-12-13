@@ -127,6 +127,8 @@ interface Deck {
   readonly blind?: boolean;
   /** Songs the listener already liked, brought back. */
   readonly rediscover?: boolean;
+  /** Songs marked as a guilty pleasure on this deck. */
+  guilty?: Set<string>;
   /** Whether the card is also asking what is wrong with the new artists. */
   asking?: Asking | undefined;
 }
@@ -163,6 +165,11 @@ function card(deck: Deck) {
     ...(id === "down" ? { style: "danger" as const } : id === "up" ? { style: "success" as const } : {}),
   }));
   const asked = deck.asking ? question(deck.asking, lang) : undefined;
+  // Before or after rating; a blind song waits until it is revealed.
+  const guiltyRow: Button[][] =
+    !hidden && !deck.calibrating
+      ? [[{ text: deck.guilty?.has(song.songId) ? t.guiltyOff : t.guiltyOn, callback_data: `g:${song.songId}` }]]
+      : [];
   return {
     // Cover, names and reason would all give the artist away.
     photo: hidden ? PLACEHOLDER_COVER : (track.artworkUrl ?? PLACEHOLDER_COVER),
@@ -188,7 +195,7 @@ function card(deck: Deck) {
         ],
         // While a question is open, only its answers show: the song's own rating and
         // navigation would be mistaken for answers about the song being asked about.
-        ...(asked ? asked.buttons : deck.calibrating ? [thumbs] : [stars, nav]),
+        ...(asked ? asked.buttons : deck.calibrating ? [thumbs] : [stars, nav, ...guiltyRow]),
       ],
     },
   };
@@ -849,6 +856,23 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
       return showCard(chatId, messageId, deck);
     }
 
+    const guiltyMatch = /^g:([\w-]+)$/.exec(data);
+    if (guiltyMatch?.[1]) {
+      const owner = await store.findUserByAccount(PLATFORM, String(query.from.id));
+      if (owner === undefined || !deck) return void (await answer(t.expired));
+      const on = !deck.guilty?.has(guiltyMatch[1]);
+      // Not rated yet: the mark waits and goes on with the rating.
+      if (deck.ratings.has(guiltyMatch[1]) && (await engine.setGuilty(owner, guiltyMatch[1], on)) === undefined) {
+        return void (await answer(t.expired));
+      }
+      deck.guilty ??= new Set();
+      if (on) deck.guilty.add(guiltyMatch[1]);
+      else deck.guilty.delete(guiltyMatch[1]);
+      await answer(on ? t.guiltyNoted : t.guiltyCleared);
+      if (chatId !== undefined && messageId !== undefined) await showCard(chatId, messageId, deck);
+      return;
+    }
+
     const match = /^[rq]:([\w-]+):([1-5])$/.exec(data);
     const userId = await store.findUserByAccount(PLATFORM, String(query.from.id));
     if (!match?.[1] || userId === undefined) return void (await answer(t.expired));
@@ -865,6 +889,8 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
       if (error instanceof UnknownSongError) return void (await answer(t.expired));
       throw error;
     }
+    // A new rating replaces the old one, so the mark is set again.
+    if (deck?.guilty?.has(match[1])) await engine.setGuilty(userId, match[1], true);
     await answer(`${t.rated} ${value}⭐`);
     // Without a card to show it on, any question waits for the next rating.
     if (!deck || chatId === undefined || messageId === undefined) return;

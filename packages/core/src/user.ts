@@ -94,6 +94,8 @@ export interface StoredRating extends StoredSong {
   readonly ratedAt: number;
   /** The listener said the problem was only this song, so it says nothing about the artist or tags. */
   readonly onlySong?: boolean;
+  /** A guilty pleasure: liked and kept on the lists, but it does not train taste. */
+  readonly guilty?: boolean;
 }
 
 export interface RatingFilter {

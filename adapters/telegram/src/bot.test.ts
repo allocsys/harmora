@@ -151,7 +151,7 @@ test("low ratings on new artists ask once what is wrong and keep the answer", as
   assert.equal(open.find((b) => b.callback_data === "c:skip")!.style, undefined);
   await press("c:yes");
   assert.doesNotMatch(caption(), /You rated these new songs low/);
-  assert.equal(sent.at(-1)!.params.reply_markup.inline_keyboard.length, 3);
+  assert.equal(sent.at(-1)!.params.reply_markup.inline_keyboard.length, 4);
   await press("r:p4:1");
   assert.doesNotMatch(caption(), /You rated these new songs low/);
   assert.ok(!sent.some((s) => s.method === "sendMessage"));
@@ -1204,4 +1204,37 @@ test("collections list songs by group, and export sends the whole list as plain 
   // The liked list has the same export.
   await press("m:s:0");
   assert.ok(data().includes("m:x:s"));
+});
+
+test("a song can be marked as a guilty pleasure before or after rating, which only changes whether it trains taste", async () => {
+  const { sent, say, press, store, profile } = setup();
+  await say("Googoosh");
+  await say("/suggest");
+  const keys = (m: { params: { reply_markup: { inline_keyboard: { text: string; callback_data?: string }[][] } } }) =>
+    m.params.reply_markup.inline_keyboard.flat();
+  const guiltyKey = (m: unknown) => keys(m as never).find((b) => b.callback_data?.startsWith("g:"));
+  const first = sent.findLast((s) => s.method === "sendPhoto")!;
+  const button = guiltyKey(first)!;
+  assert.ok(button);
+  assert.doesNotMatch(button.text, /✓/);
+
+  // Marked first: the rating that follows keeps the mark.
+  await press(button.callback_data!);
+  assert.match(guiltyKey(sent.at(-1)!)!.text, /✓/);
+  await press(first.params.reply_markup.inline_keyboard[1][4].callback_data);
+  const userId = (await profile())!.userId;
+  const [rating] = await store.listRatings(userId);
+  assert.equal(rating?.value, 5);
+  assert.equal(rating?.guilty, true);
+
+  // Back on that card, one tap takes the mark off.
+  await press("p:0");
+  assert.match(guiltyKey(sent.at(-1)!)!.text, /✓/);
+  await press(button.callback_data!);
+  assert.equal((await store.listRatings(userId))[0]?.guilty, undefined);
+  assert.doesNotMatch(guiltyKey(sent.at(-1)!)!.text, /✓/);
+
+  // And on again after rating.
+  await press(button.callback_data!);
+  assert.equal((await store.listRatings(userId))[0]?.guilty, true);
 });

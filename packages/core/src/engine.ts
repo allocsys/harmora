@@ -522,7 +522,7 @@ export class RecommendationEngine {
     const since = profile.proxyFeedback?.askedAt;
     const recent = await this.#store.listRatings(userId, { group: "proxy", ...(since !== undefined ? { after: since } : {}) });
     const lows = recent
-      .filter((r) => r.value <= 2 && !r.onlySong)
+      .filter((r) => r.value <= 2 && !r.onlySong && !r.guilty)
       .sort((a, b) => b.ratedAt - a.ratedAt)
       .slice(0, FEEDBACK_MAX_LOWS);
     if (lows.length < FEEDBACK_MIN_LOWS) return { due: false, lows: [] };
@@ -764,6 +764,19 @@ export class RecommendationEngine {
   }
 
   /**
+   * Marks a rated song as a guilty pleasure, or takes the mark off. The song stays liked and on
+   * the lists, but no longer counts towards taste. Returns the new state, or undefined when the
+   * song is not rated.
+   */
+  async setGuilty(userId: UserId, id: string, guilty: boolean): Promise<boolean | undefined> {
+    const rating = (await this.#store.listRatings(userId)).find((r) => r.songId === id);
+    if (rating === undefined) return undefined;
+    const { guilty: _old, ...rest } = rating;
+    await this.#store.saveRating(userId, guilty ? { ...rest, guilty: true } : rest);
+    return guilty;
+  }
+
+  /**
    * Takes an artist off the avoid list. Their 1 and 2 star ratings stop counting against them,
    * since a low rating alone would keep them hidden. Returns the updated profile.
    */
@@ -787,8 +800,8 @@ export class RecommendationEngine {
       const old = map.get(key);
       map.set(key, { name: old?.name ?? name, weight: (old?.weight ?? 0) + amount });
     };
-    for (const { track, value, onlySong } of await this.#store.listRatings(userId)) {
-      if (onlySong) continue;
+    for (const { track, value, onlySong, guilty } of await this.#store.listRatings(userId)) {
+      if (onlySong || guilty) continue;
       add(artists, track.artist, (value - 3) / 2);
       for (const tag of track.tags) add(tags, tag, (value - 3) / 2);
     }
