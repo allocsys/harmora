@@ -1,8 +1,10 @@
 name: CI
 
-# Runs on pull requests only. main is updated by merging a PR whose checks
-# passed, so a second run on push would repeat the same work.
+# Runs on pull requests, and again on main after a merge: Render deploys only
+# once the checks on the main commit pass.
 on:
+  push:
+    branches: [main]
   pull_request:
     types: [opened, synchronize, reopened]
 
