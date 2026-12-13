@@ -274,6 +274,39 @@ test("the taste menu lists avoided artists and lets one be allowed again", async
   assert.ok(!buttons().some((b) => b.text === "❌ Cousin") && buttons().some((b) => b.text === "❌ Ebi"));
 });
 
+test("the steering menu sets adventure, strict language, languages, decades and age", async () => {
+  const { sent, say, press, profile } = setup();
+  const buttons = () => sent.at(-1)!.params.reply_markup.inline_keyboard.flat() as { text: string; callback_data: string }[];
+  const tap = (label: RegExp) => press(buttons().find((b) => label.test(b.text))!.callback_data);
+
+  await say("Googoosh");
+  await say("/menu");
+  await tap(/Steering/);
+  await tap(/Adventurous/);
+  assert.equal((await profile())?.adventure, "adventurous");
+  assert.ok(buttons().some((b) => b.text.startsWith("✅") && /Adventurous/.test(b.text)));
+  await tap(/^Only these languages$/);
+  assert.equal((await profile())?.strictLanguage, true);
+
+  await tap(/Languages/);
+  await tap(/^Persian$/);
+  assert.deepEqual((await profile())?.languages, ["fa"]);
+  await tap(/Menu/);
+  await tap(/Decades/);
+  await tap(/^1990s$/);
+  assert.deepEqual((await profile())?.decades, [1990]);
+  await tap(/Menu/);
+
+  await tap(/Age/);
+  await say("abc");
+  assert.equal((await profile())?.age, undefined);
+  await say("۲۸");
+  assert.equal((await profile())?.age, 28);
+  assert.ok(buttons().some((b) => b.text === "🎂 Age: 28"));
+  await tap(/Clear my age/);
+  assert.equal((await profile())?.age, undefined);
+});
+
 test("retries when Telegram asks to wait, and never resends a message that may have arrived", async () => {
   const waits: number[] = [];
   let calls = 0;
