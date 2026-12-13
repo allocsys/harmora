@@ -352,7 +352,8 @@ export function createBot({
     if (!song) return;
     const rated = deck.ratings.has(song.songId);
     const hidden = deck.blind === true && !rated;
-    const wanted = song.track.previewUrl !== undefined && !rated;
+    // While a complaint is open the card is about earlier songs, so the next song stays silent.
+    const wanted = song.track.previewUrl !== undefined && !rated && deck.asking === undefined;
     const same = (x?: { songId: string; hidden: boolean }) => x?.songId === song.songId && x.hidden === hidden;
     if (wanted && (same(playing.get(key)) || same(waiting.get(key)))) return;
     void dropAudio(key, chatId)
