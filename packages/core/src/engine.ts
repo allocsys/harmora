@@ -9,6 +9,9 @@ import type { RatingValue, RecommendationGroup, Track, TrackRef, UserId } from "
 import type { Adventure, Popularity, ProfileInput, ProxyAnswer, ProxyComplaint, ProxyQuestion, ProxyTrait, SongProblem, StoredRating, UserProfile, UserStore } from "./user.ts";
 
 const PER_SOURCE_LIMIT = 30;
+const MAX_NAME_SUGGESTIONS = 3;
+/** A name check happens while the listener waits for a reply. */
+const NAME_LOOKUP_MS = 3_000;
 const MAX_SEED_TRACKS = 5;
 const MAX_SEED_ARTISTS = 3;
 const MAX_SIMILAR_ARTISTS = 6;
@@ -69,6 +72,8 @@ export interface RecommendOptions {
   /** A known mood (happy, sad, calm, energetic, romantic, focus) or any tag. */
   readonly mood?: string;
   readonly count: number;
+  /** A short, varied batch to learn taste from: one song per artist, not counted as new-artist suggestions. */
+  readonly calibration?: boolean;
 }
 
 export interface RecommendResult {
@@ -293,6 +298,19 @@ export class RecommendationEngine {
     return profile;
   }
 
+  /**
+   * Checks a typed artist name against the catalogues. `exact` is the catalogue's
+   * spelling of the same name; without it, `suggestions` are names that may have
+   * been meant. Both are empty when nothing answers in time.
+   */
+  async matchArtist(name: string): Promise<{ readonly exact?: string; readonly suggestions: readonly string[] }> {
+    const key = normalizeText(name);
+    const result = await within(this.#registry.querySearchArtists(name, MAX_NAME_SUGGESTIONS), NAME_LOOKUP_MS);
+    const names = result?.items.map((a) => a.name) ?? [];
+    const exact = names.find((found) => normalizeText(found) === key);
+    return exact !== undefined ? { exact, suggestions: [] } : { suggestions: names.slice(0, MAX_NAME_SUGGESTIONS) };
+  }
+
   /** Replaces the fields given in `changes` and keeps the rest. */
   async updateProfile(userId: UserId, changes: ProfileInput): Promise<UserProfile> {
     const current = await this.#profile(userId);
@@ -302,7 +320,7 @@ export class RecommendationEngine {
   }
 
   async recommend(userId: UserId, options: RecommendOptions): Promise<RecommendResult> {
-    const { count } = options;
+    const { count, calibration = false } = options;
     if (!Number.isInteger(count) || count < 1 || count > MAX_COUNT) {
       throw new RangeError(`count must be an integer between 1 and ${MAX_COUNT}, got ${count}`);
     }
@@ -365,12 +383,13 @@ export class RecommendationEngine {
     const take = (song: Recommendation): boolean => {
       const artist = keyOf(song.track.artist);
       const used = perArtist.get(artist) ?? 0;
-      if (chosen.has(song.songId) || used >= MAX_PER_ARTIST) return false;
+      if (chosen.has(song.songId) || used >= (calibration ? 1 : MAX_PER_ARTIST)) return false;
       perArtist.set(artist, used + 1);
       chosen.add(song.songId);
       return true;
     };
-    const share = quotas(count, profile.adventure);
+    // Calibration wants to learn, so it spreads wide whatever the listener set.
+    const share = quotas(count, calibration ? "adventurous" : profile.adventure);
     const picks: Record<RecommendationGroup, Recommendation[]> = { favorite: [], proxy: [], wildcard: [] };
     for (const group of GROUPS) {
       for (const song of scored) {
@@ -388,7 +407,11 @@ export class RecommendationEngine {
     }
     const songs = apart(interleave(picks), (song) => keyOf(song.track.artist));
 
-    await this.#store.saveSongs(userId, songs.map(({ songId, track, group }) => ({ songId, track, group })));
+    // Calibration songs get no group: disliking one is not a complaint about new artists.
+    await this.#store.saveSongs(
+      userId,
+      songs.map(({ songId, track, group }) => (calibration ? { songId, track } : { songId, track, group })),
+    );
     return { songs, failures };
   }
 

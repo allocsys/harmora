@@ -19,6 +19,8 @@ export interface Provider {
   /** `country` is an ISO 3166-1 alpha-2 code. */
   chartsByCountry?(country: string, limit: number): Promise<readonly Track[]>;
   search?(query: string, limit: number): Promise<readonly Track[]>;
+  /** Artists whose name is like `query`, best match first. */
+  searchArtists?(query: string, limit: number): Promise<readonly Artist[]>;
 }
 
 /** Capabilities that return tracks and can therefore be merged and deduped. */
@@ -196,6 +198,14 @@ export class ProviderRegistry {
   async querySimilarArtists(artist: string, limit: number): Promise<ListQueryResult<Artist>> {
     return this.#queryList(
       (p) => p.similarArtists?.(artist, limit),
+      (a) => normalizeText(a.name),
+    );
+  }
+
+  /** Artists matching a typed name, deduped by name, best providers first. */
+  async querySearchArtists(query: string, limit: number): Promise<ListQueryResult<Artist>> {
+    return this.#queryList(
+      (p) => p.searchArtists?.(query, limit),
       (a) => normalizeText(a.name),
     );
   }

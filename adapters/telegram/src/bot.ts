@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { UnknownSongError, normalizeText } from "@harmora/core";
 import type { ProxyLow, ProxyTrait, Recommendation, SongProblem, RecommendationEngine, UserProfile, UserStore, RatingValue } from "@harmora/core";
 import type { Button, CallbackQuery, Message, TelegramApi, TelegramUser, Update } from "./api.ts";
@@ -7,6 +8,9 @@ import type { Lang } from "./text.ts";
 
 const PLATFORM = "telegram";
 const SONGS_PER_REQUEST = 8;
+const CALIBRATION_SONGS = 5;
+/** Names from one message that are checked against the catalogues. */
+const MAX_CHECKED_NAMES = 5;
 const MAX_DECKS = 500;
 /** Searches one person may start per window: each costs many data-source requests. */
 const MAX_SEARCHES = 10;
@@ -77,6 +81,8 @@ interface Deck {
   readonly ratings: Map<string, number>;
   readonly lang: Lang;
   index: number;
+  /** A taste check: thumbs instead of stars, one song after another. */
+  readonly calibrating?: boolean;
   /** Whether the card is also asking what is wrong with the new artists. */
   asking?: Asking | undefined;
 }
@@ -99,6 +105,11 @@ function card(deck: Deck) {
       ? { text: t.next, callback_data: `p:${index + 1}` }
       : { text: t.more, callback_data: "go" },
   );
+  const stars = [1, 2, 3, 4, 5].map((n) => ({ text: rated === n ? `✅ ${n}` : `${n}⭐`, callback_data: `r:${song.songId}:${n}` }));
+  const thumbs = (["down", "skip", "up"] as const).map((id) => ({
+    text: { down: "👎", skip: "⏭", up: "👍" }[id],
+    callback_data: `k:${song.songId}:${id}`,
+  }));
   const asked = deck.asking ? question(deck.asking, lang) : undefined;
   return {
     photo: track.artworkUrl ?? PLACEHOLDER_COVER,
@@ -106,13 +117,13 @@ function card(deck: Deck) {
       `<b>${escapeHtml(track.title)}</b>\n${escapeHtml(track.artist)}\n\n` +
       (reason ? `<i>${escapeHtml(describeReason(reason, lang))}</i>\n` : "") +
       `${index + 1} / ${songs.length}` +
+      (deck.calibrating ? `\n${t.calibrateHint}` : "") +
       (asked ? `\n\n${escapeHtml(asked.text)}` : ""),
     parse_mode: "HTML",
     reply_markup: {
       inline_keyboard: [
         [{ text: t.listen, url: `https://www.youtube.com/results?search_query=${query}` }],
-        [1, 2, 3, 4, 5].map((n) => ({ text: rated === n ? `✅ ${n}` : `${n}⭐`, callback_data: `r:${song.songId}:${n}` })),
-        nav,
+        ...(deck.calibrating ? [thumbs] : [stars, nav]),
         ...(asked?.buttons ?? []),
       ],
     },
@@ -131,6 +142,8 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
   /** People whose next typed message answers "what is wrong?". In memory only. */
   const awaitingNote = new Set<number>();
   const searches = new Map<number, number[]>();
+  /** Artist names waiting for "did you mean?", by person and name. In memory only. */
+  const spellings = new Map<string, { typed: string; suggestions: readonly string[] }>();
 
   async function edit(method: string, chatId: number, messageId: number, content: Record<string, unknown>): Promise<void> {
     try {
@@ -192,7 +205,7 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
    * `release` lets this person's next updates run while the search goes on, so
    * ratings and paging don't wait for it. Only one search runs at a time.
    */
-  async function suggest(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number): Promise<void> {
+  async function suggest(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number, calibrating = false): Promise<void> {
     const now = Date.now();
     const recent = (searches.get(user.id) ?? []).filter((at) => now - at < SEARCH_WINDOW_MS);
     if (searching.has(user.id) || recent.length >= MAX_SEARCHES) {
@@ -201,13 +214,13 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
     searching.add(user.id);
     searches.set(user.id, [...recent, now]);
     try {
-      await search(chatId, user, release, mood, cardId);
+      await search(chatId, user, release, mood, cardId, calibrating);
     } finally {
       searching.delete(user.id);
     }
   }
 
-  async function search(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number): Promise<void> {
+  async function search(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number, calibrating = false): Promise<void> {
     const lang = langOf(user);
     const profile = await findProfile(user);
     const nothingToGoOn =
@@ -234,7 +247,7 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
     let result;
     try {
       result = await engine.recommend(profile.userId, {
-        count: SONGS_PER_REQUEST,
+        ...(calibrating ? { count: CALIBRATION_SONGS, calibration: true } : { count: SONGS_PER_REQUEST }),
         ...(mood !== "" ? { mood } : {}),
       });
     } catch (error) {
@@ -260,7 +273,7 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
         ? edit("editMessageText", chatId, messageId, { text })
         : edit("editMessageCaption", chatId, messageId, { caption: text, reply_markup: retry })));
     }
-    const deck: Deck = { songs, ratings: new Map(), lang, index: 0 };
+    const deck: Deck = { songs, ratings: new Map(), lang, index: 0, ...(calibrating ? { calibrating } : {}) };
     if (cardId !== undefined) {
       decks.set(`${chatId}:${cardId}`, deck);
       return showCard(chatId, cardId, deck);
@@ -273,6 +286,53 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
     if (decks.size >= MAX_DECKS) decks.delete(decks.keys().next().value!);
     decks.set(`${chatId}:${sent.message_id}`, deck);
     await api("deleteMessage", { chat_id: chatId, message_id: messageId }).catch(() => {});
+  }
+
+  /** Saves artists in the catalogue's spelling where it is sure, and asks about the rest. */
+  async function addArtists(chatId: number, user: TelegramUser, names: readonly string[]): Promise<void> {
+    const lang = langOf(user);
+    const t = TEXT[lang];
+    const profile = await ensureProfile(user);
+    const known = new Set(profile.favoriteArtists.map(normalizeText));
+    const fresh = names.filter((name) => !known.has(normalizeText(name))).slice(0, MAX_CHECKED_NAMES);
+    const matches = new Map(
+      await Promise.all(fresh.map(async (name) => [name, await engine.matchArtist(name)] as const)),
+    );
+    const spelled = names.map((name) => matches.get(name)?.exact ?? name);
+    await engine.updateProfile(profile.userId, { favoriteArtists: addNames(profile.favoriteArtists, spelled) });
+    await send(chatId, t.saved, [
+      [{ text: t.suggestButton, callback_data: "go" }],
+      [{ text: t.calibrateButton, callback_data: "cal" }],
+      [menuButton(lang)],
+    ]);
+    for (const [typed, { suggestions }] of matches) {
+      if (suggestions.length === 0) continue;
+      const id = createHash("sha256").update(normalizeText(typed)).digest("base64url").slice(0, 12);
+      if (spellings.size >= MAX_DECKS) spellings.delete(spellings.keys().next().value!);
+      spellings.set(`${user.id}:${id}`, { typed, suggestions });
+      await send(chatId, `${t.didYouMean} “${typed}”?`, [
+        ...suggestions.map((name, i) => [{ text: name, callback_data: `n:${id}:${i}` }]),
+        [{ text: t.keepTyped, callback_data: `n:${id}:keep` }],
+      ]);
+    }
+  }
+
+  /** The answer to "did you mean?": swaps the typed name for the chosen one. */
+  async function respell(user: TelegramUser, id: string, choice: string): Promise<string | undefined> {
+    const key = `${user.id}:${id}`;
+    const pending = spellings.get(key);
+    const profile = await findProfile(user);
+    if (!pending || !profile) return undefined;
+    spellings.delete(key);
+    const name = choice === "keep" ? pending.typed : pending.suggestions[Number(choice)];
+    if (name === undefined) return undefined;
+    const typed = normalizeText(pending.typed);
+    // Removed from the list since we asked: don't bring it back.
+    if (name !== pending.typed && profile.favoriteArtists.some((a) => normalizeText(a) === typed)) {
+      const rest = profile.favoriteArtists.filter((a) => normalizeText(a) !== typed);
+      await engine.updateProfile(profile.userId, { favoriteArtists: addNames(rest, [name]) });
+    }
+    return name;
   }
 
   async function onMessage(message: Message, user: TelegramUser, text: string, release: () => void): Promise<void> {
@@ -293,9 +353,7 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
       if (await menu.typed(chatId, user, text)) return;
       const names = parseNames(text);
       if (names.length === 0) return;
-      const profile = await ensureProfile(user);
-      await engine.updateProfile(profile.userId, { favoriteArtists: addNames(profile.favoriteArtists, names) });
-      await send(chatId, t.saved, [[{ text: t.suggestButton, callback_data: "go" }], [menuButton(lang)]]);
+      await addArtists(chatId, user, names);
       return;
     }
 
@@ -350,6 +408,43 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
         return showCard(chatId, messageId, deck);
       }
       return suggest(chatId, query.from, release, "", query.message?.photo ? messageId : undefined);
+    }
+
+    if (data === "cal") {
+      await answer();
+      if (chatId === undefined || messageId === undefined) return;
+      return suggest(chatId, query.from, release, "", query.message?.photo ? messageId : undefined, true);
+    }
+
+    const spelling = /^n:([\w-]+):([0-2]|keep)$/.exec(data);
+    if (spelling) {
+      const name = await respell(query.from, spelling[1]!, spelling[2]!);
+      await answer(name === undefined ? t.expired : undefined);
+      if (name !== undefined && chatId !== undefined && messageId !== undefined) {
+        await edit("editMessageText", chatId, messageId, { text: `${t.nameFixed} ${name}` });
+      }
+      return;
+    }
+
+    const thumb = /^k:([\w-]+):(up|down|skip)$/.exec(data);
+    if (thumb) {
+      const userId = await store.findUserByAccount(PLATFORM, String(query.from.id));
+      // A card from before a restart, or a second tap on a song already passed.
+      if (!deck?.calibrating || deck.songs[deck.index]?.songId !== thumb[1] || userId === undefined) {
+        return void (await answer(t.expired));
+      }
+      if (thumb[2] !== "skip") await engine.recordRating(userId, thumb[1]!, thumb[2] === "up" ? 4 : 2);
+      await answer();
+      if (chatId === undefined || messageId === undefined) return;
+      if (deck.index < deck.songs.length - 1) {
+        deck.index++;
+        return showCard(chatId, messageId, deck);
+      }
+      decks.delete(`${chatId}:${messageId}`);
+      return edit("editMessageCaption", chatId, messageId, {
+        caption: t.calibrated,
+        reply_markup: { inline_keyboard: [[{ text: t.suggestButton, callback_data: "go" }]] },
+      });
     }
 
     if (data.startsWith("m:")) {

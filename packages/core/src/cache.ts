@@ -30,6 +30,7 @@ const CAPABILITIES: Record<ProviderCapability, true> = {
   tracksByTag: true,
   chartsByCountry: true,
   search: true,
+  searchArtists: true,
 };
 
 /**
