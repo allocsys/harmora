@@ -443,14 +443,13 @@ test("after a no, each low song gets its own reason", async () => {
       .params.reply_markup.inline_keyboard.flat()
       .map((b: any) => b.callback_data);
   await press("c:no");
-  assert.ok(data().includes("s:p1"));
-  await press("s:p1");
-  assert.ok(data().includes("w:p1:singer"));
+  // Every song's reasons are on the card at once, one row per song.
+  assert.ok(["p1", "p2", "p3"].every((id) => data().includes(`w:${id}:singer`) && data().includes(`w:${id}:song`)));
   await press("w:p1:singer");
-  assert.ok(!data().includes("s:p1") && data().includes("s:p2"));
+  assert.ok(!data().includes("w:p1:singer") && data().includes("w:p2:singer"));
   assert.deepEqual((await profile())!.avoidArtists, ["a1"]);
   await press("c:skip");
-  assert.ok(!data().includes("s:p2"));
+  assert.ok(!data().includes("w:p2:singer"));
 });
 
 test("typed artist names take the catalogue's spelling, and unsure ones are asked about", async () => {

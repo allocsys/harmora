@@ -68,33 +68,35 @@ function addNames(current: readonly string[], added: readonly string[]): string[
   return [...byKey.values()].slice(-MAX_ARTISTS);
 }
 
-/** The question on a card: the songs still unanswered, what they share, and the one tapped. */
+/** The question on a card: the songs still unanswered and what they share. */
 interface Asking {
   lows: readonly ProxyLow[];
   trait?: ProxyTrait | undefined;
-  picked?: string | undefined;
 }
 
+/** Four answers share a row, so the buttons are icons and the text above explains them. */
+const PROBLEM_ICONS: Readonly<Record<SongProblem, string>> = { singer: "🎤", style: "🎸", language: "🌐", song: "🎵" };
+
 /** The text and buttons the question adds to a card. */
-function question({ lows, trait, picked }: Asking, lang: Lang): { text: string; buttons: Button[][] } {
+function question({ lows, trait }: Asking, lang: Lang): { text: string; buttons: Button[][] } {
   const t = TEXT[lang];
   const short = (text: string) => (text.length > 40 ? `${text.slice(0, 39)}…` : text);
   const name = ({ track }: ProxyLow) => `${short(track.title)} — ${short(track.artist)}`;
   const skip = { text: t.skip, callback_data: "c:skip" };
   const other = { text: t.other, callback_data: "c:other" };
-  const chosen = lows.find((low) => low.songId === picked);
-  if (chosen) {
-    return {
-      text: `${t.whatWrongWith} ${name(chosen)}`,
-      buttons: [...chosen.problems.map((p) => [{ text: t[p], callback_data: `w:${chosen.songId}:${p}` }]), [skip]],
-    };
-  }
   const list = lows.map((low, i) => `${i + 1}. ${name(low)} (${low.value}⭐)`).join("\n");
+  const legend = (Object.keys(PROBLEM_ICONS) as SongProblem[]).map((p) => `${PROBLEM_ICONS[p]} ${t[p]}`).join("\n");
   return {
-    text: `${t.lowSongs}\n${list}\n\n${trait ? askAbout(trait, lang) : t.whatWrong}`,
+    text: `${t.lowSongs}\n${list}\n\n${trait ? askAbout(trait, lang) : `${t.whatWrong}\n${legend}`}`,
     buttons: trait
       ? (["yes", "no"] as const).map((id) => [{ text: t[id], callback_data: `c:${id}` }]).concat([[other, skip]])
-      : [...lows.map((low, i) => [{ text: `${i + 1}. ${short(low.track.title)}`, callback_data: `s:${low.songId}` }]), [other, skip]],
+      : [
+          // One row per song, numbered like the list, so all of them can be answered in place.
+          ...lows.map((low, i) =>
+            low.problems.map((p) => ({ text: `${i + 1} ${PROBLEM_ICONS[p]}`, callback_data: `w:${low.songId}:${p}` })),
+          ),
+          [other, skip],
+        ],
   };
 }
 
@@ -751,23 +753,18 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     }
 
     const reply = /^c:(yes|no|other|skip)$/.exec(data)?.[1];
-    const tapped = /^s:([\w-]+)$/.exec(data)?.[1];
     const problem = /^w:([\w-]+):(singer|style|language|song)$/.exec(data);
-    if (reply !== undefined || tapped !== undefined || problem) {
+    if (reply !== undefined || problem) {
       const profile = await findProfile(query.from);
       if (!profile) return void (await answer());
       const asking = deck?.asking;
       let done = false;
-      if (tapped !== undefined) {
-        await answer();
-        if (asking) asking.picked = tapped;
-      } else if (problem) {
+      if (problem) {
         const id = problem[1]!;
         await engine.answerProxySong(profile.userId, id, problem[2] as SongProblem);
         await answer(t.complaintSaved);
         if (asking) {
           asking.lows = asking.lows.filter((low) => low.songId !== id);
-          asking.picked = undefined;
           done = asking.lows.length === 0;
         }
       } else if (reply === "yes" || reply === "no") {
@@ -776,9 +773,6 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
         // After a no, the songs are asked about one by one.
         if (asking) asking.trait = undefined;
         done = reply === "yes";
-      } else if (reply === "skip" && asking?.picked !== undefined) {
-        await answer();
-        asking.picked = undefined;
       } else {
         await engine.skipProxyQuestion(profile.userId);
         await answer();
