@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { normalizeText } from "@harmora/core";
 import type { Adventure, Popularity, RecommendationEngine, UserProfile } from "@harmora/core";
 import type { Button, TelegramUser } from "./api.ts";
+import { TEXT as TEXTS } from "./text.ts";
 import type { Lang } from "./text.ts";
 
 const PAGE_SIZE = 8;
@@ -174,6 +175,7 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
         [{ text: t.learned, callback_data: "m:i" }],
         [{ text: t.steer, callback_data: "m:t" }],
         [{ text: t.suggest, callback_data: "go" }],
+        [{ text: TEXTS[lang].calibrateButton, callback_data: "cal" }],
       ],
     };
   }

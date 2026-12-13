@@ -228,6 +228,14 @@ export function createDeezerProvider(options: DeezerOptions = {}): Provider {
       return playlistTracks(official, max);
     },
 
+    async searchArtists(query: string, limit: number): Promise<readonly Artist[]> {
+      const found = items(await call("/search/artist", { q: query, limit: checkLimit(limit) }));
+      return found.flatMap((raw) => {
+        const name = str(raw.name);
+        return name === undefined ? [] : [{ name, tags: [], externalIds: ids(raw.id) }];
+      });
+    },
+
     async search(query: string, limit: number) {
       return toTracks(await call("/search", { q: query, limit: checkLimit(limit) }));
     },

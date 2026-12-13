@@ -450,3 +450,59 @@ test("after a no, each low song gets its own reason", async () => {
   await press("c:skip");
   assert.ok(!data().includes("s:p2"));
 });
+
+test("typed artist names take the catalogue's spelling, and unsure ones are asked about", async () => {
+  const registry = new ProviderRegistry();
+  registry.register({
+    ...provider,
+    searchArtists: async (query) => {
+      const name = query.toLowerCase() === "ebi" ? "Ebi" : "Coldplay";
+      return [{ name, tags: [], externalIds: {} }];
+    },
+  });
+  const sent: Record<string, any>[] = [];
+  const store = new InMemoryUserStore();
+  const dispatch = createBot({
+    api: async (_method, params = {}) => {
+      sent.push(params);
+      return { message_id: 100 };
+    },
+    engine: new RecommendationEngine({ registry, store, random: () => 0 }),
+    store,
+    log: () => {},
+  });
+  const from = { id: 7 };
+  const chat = { id: 7, type: "private" };
+  const profile = async () => store.getProfile((await store.findUserByAccount("telegram", "7")) ?? "");
+  await dispatch({ update_id: 1, message: { message_id: 1, from, chat, text: "ebi, Coldpaly" } });
+  assert.deepEqual((await profile())?.favoriteArtists, ["Ebi", "Coldpaly"]);
+  const [choice] = sent.at(-1)!.reply_markup.inline_keyboard;
+  assert.equal(choice[0].text, "Coldplay");
+  const press = () =>
+    dispatch({ update_id: 2, callback_query: { id: "cb", from, data: choice[0].callback_data, message: { message_id: 100, chat } } });
+  await press();
+  assert.deepEqual((await profile())?.favoriteArtists, ["Ebi", "Coldplay"]);
+  await press();
+  assert.deepEqual((await profile())?.favoriteArtists, ["Ebi", "Coldplay"]);
+});
+
+test("a taste check rates songs with thumbs and moves on until done", async () => {
+  const { sent, say, press, profile, store } = setup();
+  await say("Googoosh");
+  sent.length = 0;
+  await press("cal");
+  const card = sent.find((s) => s.method === "sendPhoto")!;
+  let buttons = card.params.reply_markup.inline_keyboard[1];
+  assert.deepEqual(buttons.map((b: any) => b.text), ["👎", "⏭", "👍"]);
+  const first = buttons[2].callback_data;
+  await press(first, true);
+  buttons = sent.at(-1)!.params.reply_markup.inline_keyboard[1];
+  // A second tap on the song already passed changes nothing.
+  await press(first, true);
+  await press(buttons[0].callback_data, true);
+  const userId = (await profile())!.userId;
+  const ratings = await store.listRatings(userId);
+  assert.deepEqual(ratings.map((r) => r.value).sort(), [2, 4]);
+  assert.ok(ratings.every((r) => r.group === undefined));
+  assert.match(sent.at(-1)!.params.caption, /know you better/);
+});
