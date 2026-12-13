@@ -48,7 +48,7 @@ test("explicit lyrics and rank are kept, rank as popularity", async () => {
   const { provider } = make({
     "/search": {
       data: [
-        { ...song(1, "Raw", "Star"), explicit_lyrics: true, rank: 950_000 },
+        { ...song(1, "Raw", "Star"), explicit_lyrics: true, rank: 950_000, preview: "https://prev.example/raw.mp3" },
         { ...song(2, "Clean", "Nobody"), explicit_lyrics: false, rank: 12_000 },
         song(3, "Bare", "Unknown"),
       ],
@@ -56,11 +56,11 @@ test("explicit lyrics and rank are kept, rank as popularity", async () => {
   });
   const found = await provider.search?.("x", 5);
   assert.deepEqual(
-    found?.map((t) => [t.explicit, t.popularity]),
+    found?.map((t) => [t.explicit, t.popularity, t.previewUrl]),
     [
-      [true, 0.95],
-      [false, 0.012],
-      [undefined, undefined],
+      [true, 0.95, "https://prev.example/raw.mp3"],
+      [false, 0.012, undefined],
+      [undefined, undefined, undefined],
     ],
   );
 });

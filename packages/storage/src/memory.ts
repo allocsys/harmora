@@ -4,6 +4,7 @@ interface UserRecord {
   readonly profile: UserProfile;
   readonly songs: Map<string, StoredSong>;
   readonly ratings: Map<string, StoredRating>;
+  readonly sessions: Map<string, unknown>;
 }
 
 /** Keeps everything in process memory: for tests and development. Lost on restart. */
@@ -13,7 +14,7 @@ export class InMemoryUserStore implements UserStore {
 
   async createUser(profile: UserProfile): Promise<void> {
     if (this.#users.has(profile.userId)) throw new Error(`User already exists: ${profile.userId}`);
-    this.#users.set(profile.userId, { profile: structuredClone(profile), songs: new Map(), ratings: new Map() });
+    this.#users.set(profile.userId, { profile: structuredClone(profile), songs: new Map(), ratings: new Map(), sessions: new Map() });
   }
 
   async getProfile(userId: UserId): Promise<UserProfile | undefined> {
@@ -44,6 +45,18 @@ export class InMemoryUserStore implements UserStore {
     return structuredClone(
       all.filter((r) => (group === undefined || r.group === group) && (after === undefined || r.ratedAt > after)),
     );
+  }
+
+  async saveSession(userId: UserId, key: string, value: unknown): Promise<void> {
+    this.#require(userId).sessions.set(key, structuredClone(value));
+  }
+
+  async getSession(userId: UserId, key: string): Promise<unknown> {
+    return structuredClone(this.#users.get(userId)?.sessions.get(key));
+  }
+
+  async deleteSession(userId: UserId, key: string): Promise<void> {
+    this.#users.get(userId)?.sessions.delete(key);
   }
 
   async deleteUser(userId: UserId): Promise<void> {

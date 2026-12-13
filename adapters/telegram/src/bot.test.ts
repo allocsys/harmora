@@ -634,19 +634,73 @@ test("this or that: a knockout rates only what was picked and crowns a champion"
   const from = { id: 7 };
   const chat = { id: 7, type: "private" };
   await dispatch({ update_id: 1, message: { message_id: 1, from, chat, text: "/battle" } });
-  const rows = () => sent.filter((s) => s.method === "editMessageText").at(-1)!.reply_markup.inline_keyboard;
+  const card = () => sent.filter((s) => s.method === "sendPhoto" || s.method === "editMessageMedia").at(-1)!;
+  const rows = () => card().reply_markup.inline_keyboard;
+  const caption = () => card().caption ?? card().media.caption;
   const press = (data: string) =>
     dispatch({ update_id: 2, callback_query: { id: "cb", from, data, message: { message_id: 100, chat } } });
-  assert.match(sent.at(-1)!.text, /1 \/ 7/);
+  assert.match(caption(), /1 \/ 7/);
   const first = rows()[1][0].callback_data;
   await press(first);
   // A second tap on a decided match changes nothing.
   await press(first);
   await press(rows()[2][0].callback_data);
   for (let i = 0; i < 5; i++) await press(rows()[1][1].callback_data);
-  assert.match(sent.filter((s) => s.method === "editMessageText").at(-1)!.text, /champion/);
+  assert.match(caption(), /champion/);
   const userId = (await store.findUserByAccount("telegram", "7"))!;
   const ratings = await store.listRatings(userId);
   assert.equal(ratings.filter((r) => r.value === 5).length, 1);
   assert.ok(ratings.every((r) => r.value >= 4 && r.group === undefined));
+});
+
+test("a battle survives a restart, previews beat search links, neither crowns nobody", async () => {
+  const registry = new ProviderRegistry();
+  registry.register({
+    id: "tags",
+    tracksByTag: async (tag) => [
+      {
+        title: `${tag} song`,
+        artist: `${tag} act`,
+        tags: [tag],
+        artworkUrl: `https://img.example/${tag}.jpg`,
+        previewUrl: `https://prev.example/${tag}.mp3`,
+        externalIds: {},
+      },
+    ],
+  });
+  const sent: Record<string, any>[] = [];
+  const store = new InMemoryUserStore();
+  const make = () =>
+    createBot({
+      api: async (method, params = {}) => {
+        sent.push({ method, ...params });
+        return { message_id: 100 };
+      },
+      engine: new RecommendationEngine({ registry, store, random: () => 0 }),
+      store,
+      log: () => {},
+    });
+  const from = { id: 7 };
+  const chat = { id: 7, type: "private" };
+  const card = () => sent.filter((s) => s.method === "sendPhoto" || s.method === "editMessageMedia").at(-1)!;
+  const rows = () => card().reply_markup.inline_keyboard;
+  const caption = () => card().caption ?? card().media.caption;
+  let dispatch = make();
+  const press = (data: string) =>
+    dispatch({ update_id: 2, callback_query: { id: "cb", from, data, message: { message_id: 100, chat } } });
+
+  await dispatch({ update_id: 1, message: { message_id: 1, from, chat, text: "/battle" } });
+  assert.match(card().photo, /img\.example/);
+  assert.match(rows()[0][0].url, /prev\.example/);
+  await press(rows()[1][0].callback_data);
+  assert.match(caption(), /2 \/ 3/);
+
+  // Restart: a fresh bot over the same store picks the bracket up.
+  dispatch = make();
+  await press(rows()[2][0].callback_data);
+  assert.match(caption(), /3 \/ 3/);
+  await press(rows()[2][0].callback_data);
+  assert.match(caption(), /No champion/);
+  const userId = (await store.findUserByAccount("telegram", "7"))!;
+  assert.equal(await store.getSession(userId, "battle"), undefined);
 });

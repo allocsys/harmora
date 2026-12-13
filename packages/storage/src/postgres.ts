@@ -33,6 +33,12 @@ const SCHEMA = [
      info jsonb,
      fetched_at bigint NOT NULL
    )`,
+  `CREATE TABLE IF NOT EXISTS harmora_sessions (
+     user_id text NOT NULL REFERENCES harmora_users ON DELETE CASCADE,
+     key text NOT NULL,
+     value jsonb NOT NULL,
+     PRIMARY KEY (user_id, key)
+   )`,
   `CREATE TABLE IF NOT EXISTS harmora_accounts (
      platform text NOT NULL,
      account_id text NOT NULL,
@@ -138,8 +144,29 @@ export class PostgresUserStore implements UserStore {
     }));
   }
 
+  async saveSession(userId: UserId, key: string, value: unknown): Promise<void> {
+    await this.#forUser(
+      userId,
+      `INSERT INTO harmora_sessions (user_id, key, value) VALUES ($1, $2, $3)
+       ON CONFLICT (user_id, key) DO UPDATE SET value = EXCLUDED.value`,
+      [userId, key, JSON.stringify(value)],
+    );
+  }
+
+  async getSession(userId: UserId, key: string): Promise<unknown> {
+    const [row] = await this.#rows(`SELECT value FROM harmora_sessions WHERE user_id = $1 AND key = $2`, [
+      userId,
+      key,
+    ]);
+    return row?.value;
+  }
+
+  async deleteSession(userId: UserId, key: string): Promise<void> {
+    await this.#db.query(`DELETE FROM harmora_sessions WHERE user_id = $1 AND key = $2`, [userId, key]);
+  }
+
   async deleteUser(userId: UserId): Promise<void> {
-    // Songs, ratings and accounts go with it through ON DELETE CASCADE.
+    // Songs, ratings, sessions and accounts go with it through ON DELETE CASCADE.
     await this.#db.query(`DELETE FROM harmora_users WHERE user_id = $1`, [userId]);
   }
 

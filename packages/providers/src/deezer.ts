@@ -58,6 +58,7 @@ function toTracks(body: unknown, tags: readonly string[] = []): Track[] {
     const artist = isRecord(raw.artist) ? str(raw.artist.name) : undefined;
     if (title === undefined || artist === undefined) return [];
     const artworkUrl = isRecord(raw.album) ? str(raw.album.cover_big) : undefined;
+    const previewUrl = str(raw.preview);
     const popularity =
       typeof raw.rank === "number" && raw.rank > 0 ? Math.min(raw.rank / MAX_RANK, 1) : undefined;
     return [
@@ -66,6 +67,7 @@ function toTracks(body: unknown, tags: readonly string[] = []): Track[] {
         artist,
         tags,
         ...(artworkUrl ? { artworkUrl } : {}),
+        ...(previewUrl ? { previewUrl } : {}),
         ...(typeof raw.explicit_lyrics === "boolean" ? { explicit: raw.explicit_lyrics } : {}),
         ...(popularity !== undefined ? { popularity } : {}),
         externalIds: ids(raw.id),

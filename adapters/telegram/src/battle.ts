@@ -18,6 +18,36 @@ export interface Battle {
   played: number;
   readonly matches: number;
   champion?: Recommendation;
+  /** The final was "neither": over, with nobody crowned. */
+  over?: boolean;
+}
+
+/** A battle restored from session storage, if it still looks like one. */
+export function asBattle(value: unknown): Battle | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const battle = value as Partial<Battle>;
+  const songs = (list: unknown): list is Recommendation[] =>
+    Array.isArray(list) &&
+    list.every(
+      (song) =>
+        typeof song === "object" &&
+        song !== null &&
+        typeof (song as Recommendation).songId === "string" &&
+        typeof (song as Recommendation).track?.title === "string" &&
+        typeof (song as Recommendation).track?.artist === "string",
+    );
+  if (
+    (battle.lang !== "en" && battle.lang !== "fa") ||
+    !songs(battle.queue) ||
+    !songs(battle.winners) ||
+    typeof battle.played !== "number" ||
+    typeof battle.matches !== "number" ||
+    battle.champion !== undefined ||
+    battle.over === true
+  ) {
+    return undefined;
+  }
+  return battle as Battle;
 }
 
 /** Undefined with fewer than two songs. Uses the largest power of two, so nobody gets a bye. */
@@ -29,7 +59,8 @@ export function createBattle(songs: readonly Recommendation[], lang: Lang): Batt
 
 /**
  * Settles the current match and returns the song that goes through. With
- * neither picked, the first goes through unrated.
+ * neither picked, the first goes through unrated — except in the final,
+ * where neither means no champion.
  */
 export function playMatch(battle: Battle, choice: "a" | "b" | "neither"): Recommendation {
   const [a, b] = battle.queue.splice(0, 2);
@@ -37,7 +68,10 @@ export function playMatch(battle: Battle, choice: "a" | "b" | "neither"): Recomm
   battle.winners.push(winner);
   battle.played++;
   if (battle.queue.length === 0) {
-    if (battle.winners.length === 1) battle.champion = winner;
+    if (battle.winners.length === 1) {
+      if (choice === "neither") battle.over = true;
+      else battle.champion = winner;
+    }
     else battle.queue = battle.winners;
     battle.winners = [];
   }
@@ -45,26 +79,39 @@ export function playMatch(battle: Battle, choice: "a" | "b" | "neither"): Recomm
 }
 
 function listen(label: string, { track }: Recommendation): Button {
-  const query = encodeURIComponent(`${track.artist} ${track.title}`);
-  return { text: label, url: `https://www.youtube.com/results?search_query=${query}` };
+  // A real preview beats a search page; without one, YouTube search stands in.
+  const url =
+    track.previewUrl ??
+    `https://www.youtube.com/results?search_query=${encodeURIComponent(`${track.artist} ${track.title}`)}`;
+  return { text: label, url };
 }
 
 const name = ({ track }: Recommendation) => `${track.title} — ${track.artist}`;
 
-export function battleView(battle: Battle): { text: string; buttons: Button[][] } {
+export interface BattleView {
+  /** Cover of the song in the spotlight: 🅰 during a match, the champion at the end. */
+  readonly photo?: string | undefined;
+  readonly text: string;
+  readonly buttons: Button[][];
+}
+
+export function battleView(battle: Battle): BattleView {
   const t = TEXT[battle.lang];
+  const again = [{ text: t.suggestButton, callback_data: "go" }, { text: t.battleButton, callback_data: "battle" }];
   if (battle.champion) {
     return {
+      photo: battle.champion.track.artworkUrl,
       text: `${t.champion}\n${name(battle.champion)}`,
-      buttons: [
-        [listen(t.listen, battle.champion)],
-        [{ text: t.suggestButton, callback_data: "go" }, { text: t.battleButton, callback_data: "battle" }],
-      ],
+      buttons: [[listen(t.listen, battle.champion)], again],
     };
+  }
+  if (battle.over) {
+    return { text: t.noChampion, buttons: [again] };
   }
   const [a, b] = battle.queue as [Recommendation, Recommendation];
   const match = battle.played;
   return {
+    photo: a.track.artworkUrl,
     text: `${t.thisOrThat} (${match + 1} / ${battle.matches})\n\n🅰 ${name(a)}\n\n🅱 ${name(b)}`,
     buttons: [
       [listen("▶️ 🅰", a), listen("▶️ 🅱", b)],
