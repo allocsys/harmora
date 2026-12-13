@@ -319,7 +319,25 @@ export function createBot({
     waiting.delete(key);
     const audio = playing.get(key);
     playing.delete(key);
-    if (audio) await api("deleteMessage", { chat_id: chatId, message_id: audio.audioId }).catch(() => {});
+    if (audio) await removeAudio(chatId, audio.audioId);
+  }
+
+  /** Deletes an audio message; if Telegram refuses (flood limits while paging fast), tries once more. */
+  async function removeAudio(chatId: number, messageId: number): Promise<void> {
+    try {
+      await api("deleteMessage", { chat_id: chatId, message_id: messageId });
+    } catch (error) {
+      log(`delete preview: ${error instanceof Error ? error.message : String(error)}`);
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await api("deleteMessage", { chat_id: chatId, message_id: messageId }).catch(() => {});
+    }
+  }
+
+  /** A new card or battle took over the chat: previews under the other cards go. */
+  function dropOthers(chatId: number, except: string): void {
+    for (const key of new Set([...playing.keys(), ...waiting.keys()])) {
+      if (key !== except && key.startsWith(`${chatId}:`)) void dropAudio(key, chatId).catch(() => {});
+    }
   }
 
   /**
@@ -379,12 +397,12 @@ export function createBot({
       if (sent?.message_id === undefined) return;
       // The card may have moved on while the audio was being sent.
       if (!stillOn(key, deck, songId)) {
-        await api("deleteMessage", { chat_id: chatId, message_id: sent.message_id }).catch(() => {});
+        await removeAudio(chatId, sent.message_id);
         return;
       }
       // Two overlapping lookups must not leave two audios under one card.
       const old = playing.get(key);
-      if (old) await api("deleteMessage", { chat_id: chatId, message_id: old.audioId }).catch(() => {});
+      if (old) await removeAudio(chatId, old.audioId);
       playing.set(key, { audioId: sent.message_id, songId, hidden });
     } finally {
       previewing.delete(chatId);
@@ -542,6 +560,7 @@ export function createBot({
       for (const key of [...battles.keys()]) if (key.startsWith(`${chatId}:`)) battles.delete(key);
       if (battles.size >= MAX_DECKS) battles.delete(battles.keys().next().value!);
       battles.set(`${chatId}:${sent.message_id}`, battle);
+      dropOthers(chatId, `${chatId}:${sent.message_id}`);
       await store
         .saveSession(profile.userId, "battle", { chatId, messageId: sent.message_id, battle })
         .catch((error: unknown) => log(`battle session: ${error instanceof Error ? error.message : String(error)}`));
@@ -568,6 +587,7 @@ export function createBot({
     if (decks.size >= MAX_DECKS) decks.delete(decks.keys().next().value!);
     decks.set(`${chatId}:${sent.message_id}`, deck);
     await api("deleteMessage", { chat_id: chatId, message_id: messageId }).catch(() => {});
+    dropOthers(chatId, `${chatId}:${sent.message_id}`);
     syncAudio(chatId, sent.message_id, deck);
   }
 
@@ -670,12 +690,28 @@ export function createBot({
       await answer();
       const title = hidden ? t.mystery : preview.title;
       const performer = hidden ? "???" : preview.artist;
+      let sent: { message_id?: number } | undefined;
       try {
-        await api("sendAudio", { chat_id: chatId, audio: preview.url, title, performer });
+        sent = (await api("sendAudio", { chat_id: chatId, audio: preview.url, title, performer })) as { message_id?: number };
       } catch (error) {
         // If Telegram can't fetch it, the link itself still works for a few minutes.
         log(`preview: ${error instanceof Error ? error.message : String(error)}`);
-        await send(chatId, `${hidden ? title : `${title} — ${performer}`}\n${preview.url}`);
+        sent = (await send(chatId, `${hidden ? title : `${title} — ${performer}`}\n${preview.url}`)) as { message_id?: number };
+      }
+      // With auto preview on, a tapped preview is the card's audio too: one per card, gone when it moves on.
+      const cardId = query.message?.message_id;
+      if (autoPreview && sent?.message_id !== undefined && cardId !== undefined) {
+        const key = `${chatId}:${cardId}`;
+        const deck = decks.get(key);
+        if (deck) {
+          if (!stillOn(key, deck, id)) return void (await removeAudio(chatId, sent.message_id));
+          const pending = waiting.get(key);
+          if (pending) clearTimeout(pending.timer);
+          waiting.delete(key);
+          const old = playing.get(key);
+          playing.set(key, { audioId: sent.message_id, songId: id, hidden });
+          if (old) await removeAudio(chatId, old.audioId);
+        }
       }
     } finally {
       previewing.delete(query.from.id);
@@ -927,6 +963,7 @@ export function createBot({
         return showCard(chatId, messageId, deck);
       }
       decks.delete(`${chatId}:${messageId}`);
+      await dropAudio(`${chatId}:${messageId}`, chatId);
       return edit("editMessageCaption", chatId, messageId, {
         caption: t.calibrated,
         reply_markup: { inline_keyboard: [[{ text: t.suggestButton, callback_data: "go" }]] },
