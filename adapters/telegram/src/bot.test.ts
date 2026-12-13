@@ -1118,6 +1118,23 @@ test("a blind song gives nothing away until it is rated, once", async () => {
   assert.equal(sent.at(-1)!.params.text, "Already rated.");
   const userId = (await store.findUserByAccount("telegram", "7"))!;
   assert.deepEqual((await store.listRatings(userId)).map((r) => r.value), [4]);
+
+  // A restart forgets the cards in memory; the set comes back from session storage.
+  const restarted = createBot({
+    api: async (method, params = {}) => {
+      sent.push({ method, params });
+      return { message_id: 100 };
+    },
+    engine: new RecommendationEngine({ registry, store, random: () => 0 }),
+    store,
+    log: () => {},
+  });
+  sent.length = 0;
+  await restarted({
+    update_id: ++id,
+    callback_query: { id: "cb", from, data: stars[0].callback_data, message: { message_id: 100, chat } },
+  });
+  assert.equal(sent.at(-1)!.params.text, "Already rated.");
 });
 
 test("the menu's sub-menus cover what the commands did", async () => {
