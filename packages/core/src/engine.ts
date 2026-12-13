@@ -80,6 +80,8 @@ export interface Recommendation {
   readonly group: RecommendationGroup;
   readonly score: number;
   readonly reasons: readonly RecommendationReason[];
+  /** Album mode: other songs picked from the same album as `track`, best first. */
+  readonly albumMates?: readonly Recommendation[];
 }
 
 export interface RecommendOptions {
@@ -98,6 +100,11 @@ export interface RecommendOptions {
    * called underground.
    */
   readonly emerging?: boolean;
+  /**
+   * Deals albums instead of single songs: each pick is the best song of an album, with up to
+   * `MAX_ALBUM_MATES` more from it in `albumMates`. Songs with no album, and singles, are left out.
+   */
+  readonly albums?: boolean;
   /** Deals only songs close to this one: its similar tracks and similar artists. */
   readonly like?: TrackRef;
   readonly count: number;
@@ -180,6 +187,8 @@ export interface Collections {
 const GEM_POPULARITY = 0.35;
 /** The popularity under which a song counts as emerging (Deezer rank below about 150,000). */
 const EMERGING_POPULARITY = 0.15;
+/** How many more songs of an album are shown with its best one. */
+const MAX_ALBUM_MATES = 2;
 
 /** Songs rated this long ago count as ones to hear again. */
 const REDISCOVER_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
@@ -557,6 +566,22 @@ export class RecommendationEngine {
     }
     scored.splice(0, scored.length, ...versions.values());
     scored.sort((a, b) => b.score - a.score);
+    if (options.albums) {
+      // Best song first, so it stands for its album and the next ones become its mates.
+      const albums = new Map<string, Recommendation[]>();
+      for (const song of scored) {
+        const { album, title } = song.track;
+        if (album === undefined || normalizeText(album) === normalizeText(title)) continue;
+        const key = `${keyOf(song.track.artist)}\u0000${normalizeText(album)}`;
+        albums.set(key, [...(albums.get(key) ?? []), song]);
+      }
+      scored.splice(
+        0,
+        scored.length,
+        ...[...albums.values()].map(([best, ...rest]) => ({ ...best!, albumMates: rest.slice(0, MAX_ALBUM_MATES) })),
+      );
+      scored.sort((a, b) => b.score - a.score);
+    }
 
     // Fill each group's share first, then whatever is left over, best first.
     const perArtist = new Map<string, number>();
@@ -593,7 +618,7 @@ export class RecommendationEngine {
     // Calibration songs get no group: disliking one is not a complaint about new artists.
     await this.#store.saveSongs(
       userId,
-      songs.map(({ songId, track, group }) =>
+      songs.flatMap((song) => [song, ...(song.albumMates ?? [])]).map(({ songId, track, group }) =>
         calibration ? { songId, track: withoutPreview(track) } : { songId, track: withoutPreview(track), group },
       ),
     );

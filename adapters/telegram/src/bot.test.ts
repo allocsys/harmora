@@ -191,6 +191,37 @@ test("the emerging radar deals only quiet songs and keeps its More button", asyn
   assert.ok(!JSON.stringify(sent).includes("Loud"));
 });
 
+test("album mode shows an album card and a rating rates all its songs", async () => {
+  const sent: { method: string; params: Record<string, any> }[] = [];
+  const registry = new ProviderRegistry();
+  registry.register({
+    ...provider,
+    artistTopTracks: async () => ["Alpha", "Beta", "Gamma"].map((title) => ({ title, artist: "Band", album: "Record", tags: [], externalIds: {} })),
+    similarArtists: async () => [],
+  });
+  const store = new InMemoryUserStore();
+  const dispatch = createBot({
+    api: async (method, params = {}) => {
+      sent.push({ method, params });
+      return { message_id: 100 };
+    },
+    engine: new RecommendationEngine({ registry, store, random: () => 0 }),
+    store,
+    log: () => {},
+  });
+  const from = { id: 7 };
+  const chat = { id: 7, type: "private" };
+  await dispatch({ update_id: 1, message: { message_id: 1, from, chat, text: "Band" } });
+  sent.length = 0;
+  await dispatch({ update_id: 2, callback_query: { id: "cb", from, data: "alb", message: { message_id: 100, chat } } });
+  const card = sent.find((s) => s.method === "sendPhoto")!.params;
+  assert.match(card.caption, /<b>Record<\/b>\nBand[\s\S]*• Alpha[\s\S]*• Beta[\s\S]*• Gamma/);
+  const rate = card.reply_markup.inline_keyboard.flat().find((b: any) => /^r:.+:5$/.test(b.callback_data));
+  await dispatch({ update_id: 3, callback_query: { id: "cb", from, data: rate.callback_data, message: { message_id: 100, chat, photo: [{}] } } });
+  const userId = (await store.findUserByAccount("telegram", "7"))!;
+  assert.equal((await store.listRatings(userId)).length, 3);
+});
+
 test("a brand-new listener can explore a country's chart from the menu", async () => {
   const sent: { method: string; params: Record<string, any> }[] = [];
   const registry = new ProviderRegistry();
@@ -1273,7 +1304,7 @@ test("the menu's sub-menus cover what the commands did", async () => {
   await say("/menu");
   assert.deepEqual(data(), ["go", "m:md", "m:p", "m:m", "m:o"]);
   await press("m:p");
-  assert.deepEqual(data(), ["cal", "battle", "blind", "m:look", "em", "m:home"]);
+  assert.deepEqual(data(), ["cal", "battle", "blind", "m:look", "em", "alb", "m:home"]);
   await press("m:v:0");
   assert.ok(data().includes("m:vadd") && data().includes("m:m"));
   await press("m:vadd");
