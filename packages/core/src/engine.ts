@@ -85,6 +85,8 @@ export interface Recommendation {
 export interface RecommendOptions {
   /** A known mood (happy, sad, calm, energetic, romantic, focus) or any tag. */
   readonly mood?: string;
+  /** Deals only songs found for `mood`, not the listener's usual mix. */
+  readonly moodOnly?: boolean;
   readonly count: number;
   /** A short, varied batch to learn taste from: one song per artist, not counted as new-artist suggestions. */
   readonly calibration?: boolean;
@@ -129,6 +131,8 @@ export interface TasteBreadth {
   readonly artists: number;
   /** The style most of their liked songs share, and the percent of them that have it. */
   readonly top: { readonly name: string; readonly share: number };
+  /** A broad style none of their liked songs has, to widen the taste with. */
+  readonly challenge?: string;
 }
 
 /** How close the bot's star guesses were. See `scoreGuess`. */
@@ -160,6 +164,8 @@ const GEM_POPULARITY = 0.35;
 /** Songs rated this long ago count as ones to hear again. */
 const REDISCOVER_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 const MIN_BREADTH_SONGS = 5;
+/** Broad styles a listener can be challenged to try. */
+const CHALLENGE_STYLES = ["jazz", "classical", "folk", "electronic", "hip hop", "rock", "soul", "blues", "reggae", "latin", "metal", "country"];
 /** Styles spread evenly over this many (or more) count as a fully wide taste. */
 const BREADTH_FULL_STYLES = 10;
 
@@ -483,6 +489,7 @@ export class RecommendationEngine {
       const artist = keyOf(item.track.artist);
       const liking = taste.artists.get(artist) ?? 0;
       if (known.has(id) || knownWorks.has(workOf(item.track)) || avoided.has(artist) || liking <= REJECTED_TASTE) continue;
+      if (options.moodOnly && !item.sources.has("mood")) continue;
       if (profile.strictLanguage && profile.languages.length > 0 && !languageAllowed(item.track, profile.languages)) continue;
       if (profile.hideExplicit && item.track.explicit === true) continue;
       if (muted.size > 0 && item.track.tags.some((tag) => muted.has(normalizeText(tag)))) continue;
@@ -844,7 +851,16 @@ export class RecommendationEngine {
     const artists = new Set(liked.map((r) => normalizeText(r.track.artist))).size;
     const score = Math.round(100 * (0.7 * (Math.min(styles, BREADTH_FULL_STYLES) / BREADTH_FULL_STYLES) + 0.3 * (artists / liked.length)));
     const top = [...tags.values()].sort((a, b) => b.songs - a.songs)[0]!;
-    return { score, styles: Math.round(styles), artists, top: { name: top.name, share: Math.round((100 * top.songs) / tagged.length) } };
+    // Tags like "jazz fusion" count as already knowing jazz.
+    const untried = CHALLENGE_STYLES.filter((style) => ![...tags.keys()].some((tag) => tag.includes(normalizeText(style))));
+    const challenge = untried[Math.floor(this.#random() * untried.length)];
+    return {
+      score,
+      styles: Math.round(styles),
+      artists,
+      top: { name: top.name, share: Math.round((100 * top.songs) / tagged.length) },
+      ...(challenge !== undefined ? { challenge } : {}),
+    };
   }
 
   /**
