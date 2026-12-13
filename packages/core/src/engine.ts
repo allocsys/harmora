@@ -51,6 +51,8 @@ const DEFAULT_ALIAS_TIMEOUT_MS = 800;
  */
 const MAX_TAG_LOOKUPS = 4;
 const DEFAULT_TAG_TIMEOUT_MS = 2500;
+const DEFAULT_SEEN_DAYS = 7;
+const DAY_MS = 86_400_000;
 const MAX_REMEMBERED_UNTAGGED = 500;
 
 const MOOD_TAGS: Readonly<Record<string, readonly string[]>> = {
@@ -86,6 +88,12 @@ export interface RecommendOptions {
   readonly count: number;
   /** A short, varied batch to learn taste from: one song per artist, not counted as new-artist suggestions. */
   readonly calibration?: boolean;
+  /**
+   * Songs shown within this many days are not suggested again unless nothing else is left.
+   * 0 turns it off. Defaults to the engine's `seenDays`. A longer memory (a premium tier) also
+   * needs the store to keep unrated songs that long.
+   */
+  readonly seenDays?: number;
 }
 
 export interface RecommendResult {
@@ -188,6 +196,8 @@ export interface EngineOptions {
   readonly aliasTimeoutMs?: number;
   /** How long a rating waits for tags of a song that has none. Default 2500. */
   readonly tagTimeoutMs?: number;
+  /** How many days a song shown but not rated stays out of new suggestions. Default 7. */
+  readonly seenDays?: number;
 }
 
 export class UnknownUserError extends Error {
@@ -345,6 +355,7 @@ export class RecommendationEngine {
   readonly #now: () => number;
   readonly #maxAliasLookups: number;
   readonly #aliasTimeoutMs: number;
+  readonly #seenDays: number;
   readonly #tagTimeoutMs: number;
   #tagLookups = 0;
   /** Songs the sources had no tags for, so tapping them again doesn't ask again. */
@@ -358,6 +369,7 @@ export class RecommendationEngine {
     this.#maxAliasLookups = options.maxAliasLookups ?? DEFAULT_MAX_ALIAS_LOOKUPS;
     this.#aliasTimeoutMs = options.aliasTimeoutMs ?? DEFAULT_ALIAS_TIMEOUT_MS;
     this.#tagTimeoutMs = options.tagTimeoutMs ?? DEFAULT_TAG_TIMEOUT_MS;
+    this.#seenDays = options.seenDays ?? DEFAULT_SEEN_DAYS;
   }
 
   async createProfile(input: ProfileInput): Promise<UserProfile> {
@@ -399,6 +411,10 @@ export class RecommendationEngine {
     if (!Number.isInteger(count) || count < 1 || count > MAX_COUNT) {
       throw new RangeError(`count must be an integer between 1 and ${MAX_COUNT}, got ${count}`);
     }
+    const seenDays = options.seenDays ?? this.#seenDays;
+    if (!Number.isFinite(seenDays) || seenDays < 0) {
+      throw new RangeError(`seenDays must be 0 or more, got ${seenDays}`);
+    }
     const profile = await this.#profile(userId);
     const ratings = await this.#store.listRatings(userId);
     const { keyOf, failures: aliasFailures } = await resolveArtistKeys(
@@ -415,6 +431,11 @@ export class RecommendationEngine {
     // A remix, live take or remaster of a song already rated or named is that song again.
     const workOf = (track: TrackRef) => `${keyOf(track.artist)}\u0000${workTitle(track.title)}`;
     const knownWorks = new Set([...ratings.map((r) => workOf(r.track)), ...profile.favoriteTracks.map(workOf)]);
+    // Shown lately without a rating: kept out unless the batch would come up short.
+    const seen = seenDays > 0 ? await this.#store.listSeenSongs(userId, this.#now() - seenDays * DAY_MS) : [];
+    const seenIds = new Set(seen.map((song) => song.songId));
+    const seenWorks = new Set(seen.map((song) => workOf(song.track)));
+    const repeats = new Set<string>();
 
     const feedback = activeAnswers(profile.proxyFeedback?.answers ?? [], ratings);
     // Deezer songs often lack country and tags, so ask about the artists when an answer needs them.
@@ -452,6 +473,7 @@ export class RecommendationEngine {
         feedback,
       );
       scored.push({ songId: id, track: item.track, group, score, reasons: [...item.reasons.values()] });
+      if (seenIds.has(id) || seenWorks.has(workOf(item.track))) repeats.add(id);
     }
     // One version of each song: the plain title if there is one, else the best-scored version.
     const versions = new Map<string, Recommendation>();
@@ -481,14 +503,16 @@ export class RecommendationEngine {
     // Calibration wants to learn, so it spreads wide whatever the listener set.
     const share = quotas(count, calibration ? "adventurous" : profile.adventure);
     const picks: Record<RecommendationGroup, Recommendation[]> = { favorite: [], proxy: [], wildcard: [] };
+    const fresh = scored.filter((song) => !repeats.has(song.songId));
+    const stale = scored.filter((song) => repeats.has(song.songId));
     for (const group of GROUPS) {
-      for (const song of scored) {
+      for (const song of fresh) {
         if (picks[group].length >= share[group]) break;
         if (song.group === group && take(song)) picks[group].push(song);
       }
     }
     let picked = picks.favorite.length + picks.proxy.length + picks.wildcard.length;
-    for (const song of scored) {
+    for (const song of [...fresh, ...stale]) {
       if (picked >= count) break;
       if (take(song)) {
         picks[song.group].push(song);

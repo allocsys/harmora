@@ -115,6 +115,8 @@ export interface UserStore {
   updateProfile(profile: UserProfile): Promise<void>;
   saveSongs(userId: UserId, songs: readonly StoredSong[]): Promise<void>;
   getSong(userId: UserId, songId: string): Promise<StoredSong | undefined>;
+  /** Songs shown to the listener at or after `since` (ms), rated or not. Songs kept longer are a storage choice. */
+  listSeenSongs(userId: UserId, since: number): Promise<readonly StoredSong[]>;
   /** Replaces any earlier rating of the same song. */
   saveRating(userId: UserId, rating: StoredRating): Promise<void>;
   listRatings(userId: UserId, filter?: RatingFilter): Promise<readonly StoredRating[]>;

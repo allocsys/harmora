@@ -3,6 +3,8 @@ import type { RatingFilter, StoredRating, StoredSong, UserId, UserProfile, UserS
 interface UserRecord {
   readonly profile: UserProfile;
   readonly songs: Map<string, StoredSong>;
+  /** When each song was last shown, in ms. */
+  readonly seenAt: Map<string, number>;
   readonly ratings: Map<string, StoredRating>;
   readonly sessions: Map<string, unknown>;
 }
@@ -14,10 +16,15 @@ const MAX_UNRATED_SONGS = 2000;
 export class InMemoryUserStore implements UserStore {
   readonly #users = new Map<UserId, UserRecord>();
   readonly #accounts = new Map<string, UserId>();
+  readonly #now: () => number;
+
+  constructor({ now = Date.now }: { readonly now?: () => number } = {}) {
+    this.#now = now;
+  }
 
   async createUser(profile: UserProfile): Promise<void> {
     if (this.#users.has(profile.userId)) throw new Error(`User already exists: ${profile.userId}`);
-    this.#users.set(profile.userId, { profile: structuredClone(profile), songs: new Map(), ratings: new Map(), sessions: new Map() });
+    this.#users.set(profile.userId, { profile: structuredClone(profile), songs: new Map(), seenAt: new Map(), ratings: new Map(), sessions: new Map() });
   }
 
   async getProfile(userId: UserId): Promise<UserProfile | undefined> {
@@ -36,14 +43,24 @@ export class InMemoryUserStore implements UserStore {
       // Delete first so a song shown again counts as the newest.
       record.songs.delete(song.songId);
       record.songs.set(song.songId, structuredClone(song));
+      record.seenAt.set(song.songId, this.#now());
     }
     // Songs shown but never rated only matter while their card can still be tapped.
     const unrated = [...record.songs.keys()].filter((id) => !record.ratings.has(id));
-    for (const id of unrated.slice(0, Math.max(0, unrated.length - MAX_UNRATED_SONGS))) record.songs.delete(id);
+    for (const id of unrated.slice(0, Math.max(0, unrated.length - MAX_UNRATED_SONGS))) {
+      record.songs.delete(id);
+      record.seenAt.delete(id);
+    }
   }
 
   async getSong(userId: UserId, songId: string): Promise<StoredSong | undefined> {
     return structuredClone(this.#users.get(userId)?.songs.get(songId));
+  }
+
+  async listSeenSongs(userId: UserId, since: number): Promise<readonly StoredSong[]> {
+    const record = this.#users.get(userId);
+    if (!record) return [];
+    return structuredClone([...record.songs.values()].filter((song) => (record.seenAt.get(song.songId) ?? 0) >= since));
   }
 
   async saveRating(userId: UserId, rating: StoredRating): Promise<void> {
