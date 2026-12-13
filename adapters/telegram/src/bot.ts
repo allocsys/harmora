@@ -3,6 +3,8 @@ import { UnknownSongError, normalizeText } from "@harmora/core";
 import type { ProxyLow, ProxyTrait, Recommendation, SongProblem, RecommendationEngine, UserProfile, UserStore, RatingValue } from "@harmora/core";
 import type { Button, CallbackQuery, Message, TelegramApi, TelegramUser, Update } from "./api.ts";
 import { createMenu, menuButton } from "./menu.ts";
+import { listenBrainzArtists, seedFromAudio, seedFromLink } from "./seed.ts";
+import type { SeedTrack } from "./seed.ts";
 import { TEXT, askAbout, describeReason } from "./text.ts";
 import type { Lang } from "./text.ts";
 
@@ -25,6 +27,8 @@ export interface BotOptions {
   readonly engine: RecommendationEngine;
   readonly store: UserStore;
   readonly log?: (message: string) => void;
+  /** Injectable for tests; used to read pasted song links and imports. */
+  readonly fetch?: typeof fetch;
 }
 
 function langOf(user: TelegramUser): Lang {
@@ -131,7 +135,7 @@ function card(deck: Deck) {
 }
 
 /** Turns Telegram updates into engine calls. Holds no music logic of its own. */
-export function createBot({ api, engine, store, log = console.error }: BotOptions) {
+export function createBot({ api, engine, store, log = console.error, fetch: doFetch = globalThis.fetch }: BotOptions) {
   // Updates from one person run in order, so two messages can't create two profiles.
   const queues = new Map<number, Promise<void>>();
 
@@ -222,9 +226,11 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
 
   async function search(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number, calibrating = false): Promise<void> {
     const lang = langOf(user);
-    const profile = await findProfile(user);
+    // A taste check is how a brand-new listener starts, profile or not.
+    const profile = calibrating ? await ensureProfile(user) : await findProfile(user);
     const nothingToGoOn =
       profile &&
+      !calibrating &&
       mood === "" &&
       profile.country === undefined &&
       [profile.favoriteArtists, profile.favoriteTracks, profile.genres ?? [], profile.regions ?? []].every(
@@ -335,6 +341,27 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
     return name;
   }
 
+  /** A pasted link or forwarded song becomes a liked song to seed suggestions from. */
+  async function seedSong(chatId: number, user: TelegramUser, seed: SeedTrack): Promise<void> {
+    const lang = langOf(user);
+    const t = TEXT[lang];
+    const profile = await ensureProfile(user);
+    const track = { artist: seed.artist.slice(0, MAX_NAME_LENGTH), title: seed.title.slice(0, MAX_NAME_LENGTH) };
+    const known = profile.favoriteTracks.some(
+      (f) => normalizeText(f.artist) === normalizeText(track.artist) && normalizeText(f.title) === normalizeText(track.title),
+    );
+    if (!known) {
+      await engine.updateProfile(profile.userId, {
+        favoriteTracks: [...profile.favoriteTracks, track].slice(-MAX_ARTISTS),
+      });
+    }
+    await send(chatId, `${t.seeded} ${track.artist} - ${track.title}`, [
+      [{ text: t.suggestButton, callback_data: "go" }],
+      [{ text: t.calibrateButton, callback_data: "cal" }],
+      [menuButton(lang)],
+    ]);
+  }
+
   async function onMessage(message: Message, user: TelegramUser, text: string, release: () => void): Promise<void> {
     const chatId = message.chat.id;
     const lang = langOf(user);
@@ -351,6 +378,11 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
         }
       }
       if (await menu.typed(chatId, user, text)) return;
+      if (/https?:\/\//i.test(text)) {
+        const seed = await seedFromLink(text, doFetch);
+        if (seed) return seedSong(chatId, user, seed);
+        return void (await send(chatId, t.seedFailed));
+      }
       const names = parseNames(text);
       if (names.length === 0) return;
       await addArtists(chatId, user, names);
@@ -379,6 +411,19 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
       const profile = await ensureProfile(user);
       await engine.updateProfile(profile.userId, { country: argument });
       await send(chatId, t.countrySaved);
+    } else if (command === "import") {
+      const username = argument.split(/\s+/)[0] ?? "";
+      if (username === "") return void (await send(chatId, t.importUsage));
+      const artists = await listenBrainzArtists(username, doFetch);
+      if (artists.length === 0) return void (await send(chatId, t.importFailed));
+      const profile = await ensureProfile(user);
+      const favoriteArtists = addNames(profile.favoriteArtists, artists);
+      await engine.updateProfile(profile.userId, { favoriteArtists });
+      await send(chatId, `${t.imported} ${favoriteArtists.length}`, [
+        [{ text: t.suggestButton, callback_data: "go" }],
+        [{ text: t.calibrateButton, callback_data: "cal" }],
+        [menuButton(lang)],
+      ]);
     } else if (command === "delete") {
       const profile = await findProfile(user);
       if (profile) await engine.deleteUser(profile.userId);
@@ -531,7 +576,11 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
     try {
       if (query) await onCallback(query, release);
       // Private chats only: a profile belongs to one person.
-      else if (message?.from && message.chat.type === "private" && message.text) {
+      else if (message?.from && message.chat.type === "private" && message.audio) {
+        const seed = seedFromAudio(message.audio, message.caption);
+        if (seed) await seedSong(message.chat.id, message.from, seed);
+        else await send(message.chat.id, TEXT[langOf(message.from)].seedFailed);
+      } else if (message?.from && message.chat.type === "private" && message.text) {
         await onMessage(message, message.from, message.text.trim(), release);
       }
     } catch (error) {

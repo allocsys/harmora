@@ -207,6 +207,13 @@ export class ProviderRegistry {
     return this.#queryList(
       (p) => p.searchArtists?.(query, limit),
       (a) => normalizeText(a.name),
+      // A later provider may know the aliases (e.g. the Persian spelling) the first lacks.
+      (a, b) => ({
+        ...a,
+        aliases: [...new Set([...(a.aliases ?? []), ...(b.aliases ?? [])])],
+        tags: [...new Set([...a.tags, ...b.tags])],
+        externalIds: { ...b.externalIds, ...a.externalIds },
+      }),
     );
   }
 
@@ -218,6 +225,7 @@ export class ProviderRegistry {
   async #queryList<T>(
     call: (provider: Provider) => Promise<readonly T[]> | undefined,
     key: (item: T) => string,
+    merge?: (first: T, later: T) => T,
   ): Promise<ListQueryResult<T>> {
     const entries = [...this.#entries.values()].sort((a, b) => b.weight - a.weight);
     const settled = await Promise.all(
@@ -239,7 +247,10 @@ export class ProviderRegistry {
       }
       for (const item of result.items) {
         const id = key(item);
-        if (id !== "" && !items.has(id)) items.set(id, item);
+        if (id === "") continue;
+        const existing = items.get(id);
+        if (existing === undefined) items.set(id, item);
+        else if (merge) items.set(id, merge(existing, item));
       }
     }
     return { items: [...items.values()], failures };

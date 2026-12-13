@@ -506,3 +506,80 @@ test("a taste check rates songs with thumbs and moves on until done", async () =
   assert.ok(ratings.every((r) => r.group === undefined));
   assert.match(sent.at(-1)!.params.caption, /know you better/);
 });
+
+test("a pasted link, a forwarded song and a ListenBrainz import seed the taste", async () => {
+  const sent: Record<string, any>[] = [];
+  const registry = new ProviderRegistry();
+  registry.register(provider);
+  const store = new InMemoryUserStore();
+  const fakeFetch = (async (input: string | URL) => {
+    const url = String(input);
+    if (url.includes("youtube.com/oembed")) return Response.json({ title: "Googoosh - Talagh (Official Video)" });
+    if (url.includes("api.listenbrainz.org"))
+      return Response.json({ payload: { artists: [{ artist_name: "Ebi" }, { artist_name: "Dariush" }] } });
+    return new Response("nope", { status: 404 });
+  }) as typeof fetch;
+  const dispatch = createBot({
+    api: async (method, params = {}) => {
+      sent.push({ method, params });
+      return { message_id: 100 };
+    },
+    engine: new RecommendationEngine({ registry, store, random: () => 0 }),
+    store,
+    log: () => {},
+    fetch: fakeFetch,
+  });
+  const from = { id: 7 };
+  const chat = { id: 7, type: "private" };
+  const profile = async () => store.getProfile((await store.findUserByAccount("telegram", "7")) ?? "");
+
+  await dispatch({
+    update_id: 1,
+    message: { message_id: 1, from, chat, text: "https://www.youtube.com/watch?v=abc" },
+  });
+  assert.deepEqual((await profile())?.favoriteTracks, [{ artist: "Googoosh", title: "Talagh" }]);
+
+  await dispatch({
+    update_id: 2,
+    message: { message_id: 2, from, chat, audio: { performer: "Ebi", title: "Khalij" } },
+  });
+  assert.deepEqual((await profile())?.favoriteTracks.at(-1), { artist: "Ebi", title: "Khalij" });
+
+  await dispatch({ update_id: 3, message: { message_id: 3, from, chat, text: "/import someuser" } });
+  assert.deepEqual((await profile())?.favoriteArtists, ["Ebi", "Dariush"]);
+  assert.match(String(sent.at(-1)!.params.text), /Imported artists: 2/);
+});
+
+test("a taste check works for a brand-new English user with nothing set", async () => {
+  const registry = new ProviderRegistry();
+  registry.register({
+    id: "tags",
+    tracksByTag: async (tag) => [
+      { title: `${tag} song`, artist: `${tag} act`, tags: [tag], externalIds: {} },
+    ],
+  });
+  const sent: Record<string, any>[] = [];
+  const store = new InMemoryUserStore();
+  const dispatch = createBot({
+    api: async (method, params = {}) => {
+      sent.push({ method, params });
+      return { message_id: 100 };
+    },
+    engine: new RecommendationEngine({ registry, store, random: () => 0 }),
+    store,
+    log: () => {},
+  });
+  const from = { id: 9, language_code: "en" };
+  const chat = { id: 9, type: "private" };
+  await dispatch({ update_id: 1, message: { message_id: 1, from, chat, text: "/menu" } });
+  await dispatch({
+    update_id: 2,
+    callback_query: { id: "cb", from, data: "cal", message: { message_id: 100, chat } },
+  });
+  const card = sent.find((s) => s.method === "sendPhoto");
+  assert.ok(card, "calibration card shown");
+  assert.deepEqual(
+    card.params.reply_markup.inline_keyboard[1].map((b: any) => b.text),
+    ["👎", "⏭", "👍"],
+  );
+});

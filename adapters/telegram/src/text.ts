@@ -5,7 +5,7 @@ export type Lang = "en" | "fa";
 const en = {
   welcome:
     "Hi! I suggest music you might like.\n\nSend me some artists you love, separated by commas.\nExample: Googoosh, Ebi, Coldplay",
-  help: "/menu - your artists, genres, regions and liked songs\n/suggest [mood] - get songs (mood: happy, sad, calm, energetic, romantic, focus, or any tag)\n/avoid <artist> - never suggest an artist\n/country <code> - local charts, e.g. /country IR\n/delete - erase all your data\n\nSend artist names any time to add favorites. Rate songs with 1-5 so I learn your taste.",
+  help: "/menu - your artists, genres, regions and liked songs\n/suggest [mood] - get songs (mood: happy, sad, calm, energetic, romantic, focus, or any tag)\n/avoid <artist> - never suggest an artist\n/country <code> - local charts, e.g. /country IR\n/delete - erase all your data\n\nSend artist names any time to add favorites, paste a song link or forward a song to seed from it, or /import <ListenBrainz username>. Rate songs with 1-5 so I learn your taste.",
   saved: "Saved ✅",
   suggestButton: "🎵 Suggest songs",
   calibrateButton: "🎯 Quick taste check (5 songs)",
@@ -14,6 +14,11 @@ const en = {
   didYouMean: "Did you mean one of these instead of",
   keepTyped: "Keep as typed",
   nameFixed: "Saved as",
+  seeded: "Seeded with",
+  seedFailed: "I couldn't read that song link. Send artist names, or a YouTube, Spotify or Deezer track link.",
+  importUsage: "Usage: /import <ListenBrainz username> - brings in your top artists",
+  imported: "Imported artists:",
+  importFailed: "No public ListenBrainz artists found for that username.",
   back: "‹ Back",
   next: "Next ›",
   more: "🔄 More songs",
@@ -50,7 +55,7 @@ const en = {
 const fa: typeof en = {
   welcome:
     "سلام! من آهنگ‌هایی پیشنهاد می‌کنم که شاید دوست داشته باشی.\n\nچند خواننده‌ی محبوبت را با ویرگول بنویس.\nمثال: گوگوش، ابی، داریوش",
-  help: "/menu - خواننده‌ها، سبک‌ها، کشورها و آهنگ‌های محبوبت\n/suggest [حال‌وهوا] - پیشنهاد آهنگ (happy, sad, calm, energetic, romantic, focus)\n/avoid <خواننده> - دیگر پیشنهاد نده\n/country <کد> - آهنگ‌های محبوب کشور، مثل /country IR\n/delete - پاک کردن همه‌ی اطلاعاتت\n\nهر وقت خواستی اسم خواننده بفرست. با امتیاز ۱ تا ۵ سلیقه‌ات را یاد می‌گیرم.",
+  help: "/menu - خواننده‌ها، سبک‌ها، کشورها و آهنگ‌های محبوبت\n/suggest [حال‌وهوا] - پیشنهاد آهنگ (happy, sad, calm, energetic, romantic, focus)\n/avoid <خواننده> - دیگر پیشنهاد نده\n/country <کد> - آهنگ‌های محبوب کشور، مثل /country IR\n/delete - پاک کردن همه‌ی اطلاعاتت\n\nهر وقت خواستی اسم خواننده بفرست، لینک آهنگ بچسبان یا آهنگی فوروارد کن، یا /import <نام کاربری ListenBrainz>. با امتیاز ۱ تا ۵ سلیقه‌ات را یاد می‌گیرم.",
   saved: "ذخیره شد ✅",
   suggestButton: "🎵 آهنگ پیشنهاد بده",
   calibrateButton: "🎯 سنجش سریع سلیقه (۵ آهنگ)",
@@ -59,6 +64,11 @@ const fa: typeof en = {
   didYouMean: "منظورت یکی از این‌ها بود به‌جای",
   keepTyped: "همان که نوشتم",
   nameFixed: "ذخیره شد:",
+  seeded: "با این آهنگ شروع می‌کنم:",
+  seedFailed: "این لینک آهنگ را نتوانستم بخوانم. اسم خواننده بفرست، یا لینک آهنگ یوتیوب، اسپاتیفای یا دیزر.",
+  importUsage: "روش استفاده: /import <نام کاربری ListenBrainz> - خواننده‌های محبوبت را می‌آورد",
+  imported: "خواننده‌های واردشده:",
+  importFailed: "برای این نام کاربری، خواننده‌ی عمومی در ListenBrainz پیدا نشد.",
   back: "قبلی",
   next: "بعدی",
   more: "🔄 آهنگ‌های بیشتر",

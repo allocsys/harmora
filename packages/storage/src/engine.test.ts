@@ -477,3 +477,19 @@ test("picked genres and every chosen region are fetched", async () => {
   await engine.recommend(userId, { count: 8 });
   assert.deepEqual(asked.sort(), ["chart:DE", "chart:IR", "tag:jazz", "tag:rock"]);
 });
+
+test("a typed alias is right as typed, and calibration works from nothing", async () => {
+  const provider: Provider = {
+    id: "alias",
+    searchArtists: async () => [{ name: "Googoosh", aliases: ["گوگوش"], tags: [], externalIds: {} }],
+    tracksByTag: async (tag) => [t(`${tag} act`, `${tag} song`, [tag])],
+  };
+  const { engine } = setup(provider);
+  assert.deepEqual(await engine.matchArtist("گوگوش"), { exact: "گوگوش", suggestions: [] });
+  assert.deepEqual(await engine.matchArtist("googoosh"), { exact: "Googoosh", suggestions: [] });
+
+  const { userId } = await engine.createProfile({});
+  const { songs } = await engine.recommend(userId, { count: 5, calibration: true });
+  assert.equal(songs.length, 5);
+  assert.equal(new Set(songs.map((s) => s.track.artist)).size, 5);
+});
