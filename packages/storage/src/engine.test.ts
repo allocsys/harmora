@@ -392,6 +392,25 @@ test("a mood-only batch leaves the usual mix out, and breadth names an untried s
   assert.ok(breadth?.challenge && breadth.challenge !== "jazz");
 });
 
+test("a known song is not suggested again, and more like a song stays close to it", async () => {
+  const provider: Provider = {
+    id: "like",
+    artistTopTracks: async (artist) => [t(artist, `${artist} one`)],
+    similarTracks: async (seed) => [t("Near", `near ${seed.title}`)],
+    similarArtists: async (artist) => [{ name: `${artist} friend`, tags: [], externalIds: {} }],
+  };
+  const { engine } = setup(provider);
+  const { userId } = await engine.createProfile({ favoriteArtists: ["Fav"] });
+  const titles = async (options = {}) =>
+    (await engine.recommend(userId, { count: 8, seenDays: 0, ...options })).songs.map((s) => s.track.title).sort();
+  assert.deepEqual(await titles({ like: { artist: "Other", title: "seed" } }), ["Other friend one", "near seed"]);
+  const [song] = (await engine.recommend(userId, { count: 8, seenDays: 0 })).songs;
+  await engine.setKnown(userId, song!.songId, true);
+  assert.ok(!(await titles()).includes(song!.track.title));
+  await engine.setKnown(userId, song!.songId, false);
+  assert.ok((await titles()).includes(song!.track.title));
+});
+
 test("songs from the chosen decades rank higher", async () => {
   const provider: Provider = {
     id: "years",

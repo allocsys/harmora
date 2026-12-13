@@ -87,6 +87,8 @@ export interface RecommendOptions {
   readonly mood?: string;
   /** Deals only songs found for `mood`, not the listener's usual mix. */
   readonly moodOnly?: boolean;
+  /** Deals only songs close to this one: its similar tracks and similar artists. */
+  readonly like?: TrackRef;
   readonly count: number;
   /** A short, varied batch to learn taste from: one song per artist, not counted as new-artist suggestions. */
   readonly calibration?: boolean;
@@ -147,6 +149,9 @@ export interface GuessStats {
 /** Ratings needed before the bot guesses stars. */
 const MIN_GUESS_HISTORY = 8;
 const GUESS_SESSION = "guess-stats";
+/** Songs the listener said they already know; the newest are kept. */
+const KNOWN_SESSION = "known-songs";
+const MAX_KNOWN_SONGS = 1000;
 
 /** Songs the listener likes, sorted three ways. See `collections`. */
 export interface Collections {
@@ -459,14 +464,15 @@ export class RecommendationEngine {
     );
     await this.#rememberAliases(userId, remembered, learned);
     const taste = buildTaste(profile, ratings, keyOf);
-    const { pool, proxySupport, failures: collectFailures } = await this.#collect(profile, ratings, taste, options.mood, calibration);
+    const { pool, proxySupport, failures: collectFailures } = await this.#collect(profile, ratings, taste, options.mood, calibration, options.like);
     const failures = [...aliasFailures, ...collectFailures];
 
     const avoided = new Set(profile.avoidArtists.map(keyOf));
     const known = new Set([...ratings.map((r) => r.songId), ...profile.favoriteTracks.map(songId)]);
     // A remix, live take or remaster of a song already rated or named is that song again.
     const workOf = (track: TrackRef) => `${keyOf(track.artist)}\u0000${workTitle(track.title)}`;
-    const knownWorks = new Set([...ratings.map((r) => workOf(r.track)), ...profile.favoriteTracks.map(workOf)]);
+    const marked = [...(await this.#knownSongs(userId)), ...(options.like ? [options.like] : [])];
+    const knownWorks = new Set([...ratings.map((r) => r.track), ...profile.favoriteTracks, ...marked].map(workOf));
     // Shown lately without a rating: kept out unless the batch would come up short.
     const seen = seenDays > 0 ? await this.#store.listSeenSongs(userId, this.#now() - seenDays * DAY_MS) : [];
     const seenIds = new Set(seen.map((song) => song.songId));
@@ -575,6 +581,24 @@ export class RecommendationEngine {
       ),
     );
     return { songs, failures };
+  }
+
+  /**
+   * Marks a song the listener was shown as one they know already, so it is not suggested again,
+   * or takes the mark back. It says nothing about whether they like it.
+   */
+  async setKnown(userId: UserId, id: string, on: boolean): Promise<void> {
+    const song = await this.#store.getSong(userId, id);
+    if (song === undefined) throw new UnknownSongError(id);
+    const { title, artist } = song.track;
+    const others = (await this.#knownSongs(userId)).filter((s) => songId(s) !== songId(song.track));
+    const next = on ? [...others, { title, artist }].slice(-MAX_KNOWN_SONGS) : others;
+    await this.#store.saveSession(userId, KNOWN_SESSION, next);
+  }
+
+  async #knownSongs(userId: UserId): Promise<readonly TrackRef[]> {
+    const saved = await this.#store.getSession(userId, KNOWN_SESSION);
+    return Array.isArray(saved) ? (saved as TrackRef[]) : [];
   }
 
   /**
@@ -1081,6 +1105,7 @@ export class RecommendationEngine {
     taste: Taste,
     mood: string | undefined,
     calibration = false,
+    like?: TrackRef,
   ): Promise<{ pool: Map<string, Pooled>; proxySupport: Map<string, number>; failures: ProviderFailure[] }> {
     const registry = this.#registry;
     const pool = new Map<string, Pooled>();
@@ -1128,6 +1153,25 @@ export class RecommendationEngine {
         item.reasons.set(JSON.stringify(reason), reason);
       }
     };
+
+    if (like !== undefined) {
+      const seed = { title: like.title, artist: like.artist };
+      const artists = await registry.querySimilarArtists(like.artist, MAX_SIMILAR_ARTISTS);
+      failures.push(...artists.failures);
+      const found = async (kind: SourceKind, reason: RecommendationReason, query: Promise<TrackQueryResult>) =>
+        add(kind, reason, await query);
+      await Promise.all([
+        found("similar-track", { kind: "similar-track", seed }, registry.queryTracks("similarTracks", seed, PER_SOURCE_LIMIT)),
+        ...artists.items.map(({ name }) =>
+          found(
+            "similar-artist",
+            { kind: "similar-artist", seed: like.artist, artist: name },
+            registry.queryTracks("artistTopTracks", name, PER_SOURCE_LIMIT),
+          ),
+        ),
+      ]);
+      return { pool, proxySupport: new Map<string, number>(), failures };
+    }
 
     // Explicit favorites first, then the best and most recent ratings.
     const liked = ratings
