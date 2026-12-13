@@ -493,7 +493,7 @@ export function createBot({
    * `release` lets this person's next updates run while the search goes on, so
    * ratings and paging don't wait for it. Only one search runs at a time.
    */
-  async function suggest(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number, kind: SearchKind = "batch"): Promise<void> {
+  async function suggest(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number, kind: SearchKind = "batch", moodOnly = false): Promise<void> {
     const t = TEXT[langOf(user)];
     if (searching.has(user.id)) return void (await send(chatId, t.busy));
     // Everyone shares the sources' quotas: past a few searches at once, wait for one to end.
@@ -501,13 +501,13 @@ export function createBot({
     if (!allowSearch(user.id)) return void (await send(chatId, t.busy));
     searching.add(user.id);
     try {
-      await search(chatId, user, release, mood, cardId, kind);
+      await search(chatId, user, release, mood, cardId, kind, moodOnly);
     } finally {
       searching.delete(user.id);
     }
   }
 
-  async function search(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number, kind: SearchKind = "batch"): Promise<void> {
+  async function search(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId: number | undefined, kind: SearchKind, moodOnly: boolean): Promise<void> {
     const lang = langOf(user);
     const calibrating = kind === "calibrate";
     // Taste checks and battles are how a brand-new listener can start, profile or not.
@@ -559,7 +559,7 @@ export function createBot({
               ...(exploring
                 ? { count: calibrating ? CALIBRATION_SONGS : BATTLE_SONGS, calibration: true }
                 : { count: kind === "blind" ? BLIND_CANDIDATES : SONGS_PER_REQUEST }),
-              ...(mood !== "" ? { mood } : {}),
+              ...(mood !== "" ? { mood, moodOnly } : {}),
             });
     } catch (error) {
       // Put the card back so its buttons work again.
@@ -978,6 +978,13 @@ export function createBot({
       await answer();
       if (chatId === undefined) return;
       return suggest(chatId, query.from, release, mood);
+    }
+
+    const challenge = /^ch:([a-z ]{1,20})$/.exec(data)?.[1];
+    if (challenge) {
+      await answer();
+      if (chatId === undefined) return;
+      return suggest(chatId, query.from, release, challenge, undefined, "batch", true);
     }
 
     if (data === "cal") {

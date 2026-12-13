@@ -103,6 +103,7 @@ const en = {
   bubbleLabels: "Narrow|Balanced|Wide",
   bubbleText:
     "Your taste bubble: {score}/100 ({label})\n\nYour liked songs spread over about {styles} styles and {artists} artists. The most common style is {top}, in {share}% of them.\n\nHigher means wider. To widen it, try Adventurous in Settings > Steering.",
+  bubbleTry: "🎯 Challenge: try {style}",
   bubbleNone: "Rate at least 5 songs 4 or 5 first, then I can measure how wide your taste is.",
   learnedHome: "Here is what I picked up from your ratings. Check it and correct me.",
   learnedArtists: "🎤 Artists you seem to like",
@@ -185,6 +186,7 @@ const fa: typeof en = {
   bubbleLabels: "تنگ|متعادل|گسترده",
   bubbleText:
     "حباب سلیقه‌ات: {score} از ۱۰۰ ({label})\n\nآهنگ‌های محبوبت حدود {styles} سبک و {artists} خواننده را در بر می‌گیرد. رایج‌ترین سبک {top} است، در {share}٪ آن‌ها.\n\nعدد بالاتر یعنی سلیقه‌ی گسترده‌تر. برای گسترده‌تر شدن، «ماجراجویانه» را در تنظیمات > تنظیم پیشنهادها امتحان کن.",
+  bubbleTry: "🎯 چالش: {style} را امتحان کن",
   bubbleNone: "اول دست‌کم ۵ آهنگ را ۴ یا ۵ امتیاز بده تا بتوانم گستردگی سلیقه‌ات را بسنجم.",
   learnedHome: "این‌ها چیزهایی است که از امتیازهایت یاد گرفتم. بررسی کن و اصلاحم کن.",
   learnedArtists: "🎤 خواننده‌هایی که انگار دوست داری",
@@ -518,7 +520,10 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
       .replace("{artists}", String(breadth.artists))
       .replace("{top}", breadth.top.name)
       .replace("{share}", String(breadth.top.share));
-    return { text, buttons: up };
+    const { challenge } = breadth;
+    if (challenge === undefined) return { text, buttons: up };
+    const attempt = { text: t.bubbleTry.replace("{style}", challenge), callback_data: `ch:${challenge}` };
+    return { text, buttons: [[attempt], ...up] };
   }
 
   async function learnedArtists(lang: Lang, profile: UserProfile): Promise<Screen> {

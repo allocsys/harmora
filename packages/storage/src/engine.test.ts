@@ -375,6 +375,23 @@ test("strict language goes by the writing system when a song states no language"
   assert.deepEqual(await titles(["en"]), ["Plain"]);
 });
 
+test("a mood-only batch leaves the usual mix out, and breadth names an untried style", async () => {
+  const provider: Provider = {
+    id: "challenge",
+    artistTopTracks: async (artist) => [t(artist, "usual")],
+    tracksByTag: async (tag) => [t(`${tag} act`, `${tag} song`, [tag])],
+  };
+  const { engine, store } = setup(provider);
+  const { userId } = await engine.createProfile({ favoriteArtists: ["Fav"] });
+  const { songs } = await engine.recommend(userId, { count: 8, mood: "jazz", moodOnly: true });
+  assert.deepEqual(songs.map((s) => s.track.title), ["jazz song"]);
+  for (let i = 0; i < 5; i++) {
+    await store.saveRating(userId, { songId: `l${i}`, track: t(`a${i}`, "x", ["jazz fusion"]), value: 5, ratedAt: 0 });
+  }
+  const breadth = await engine.tasteBreadth(userId);
+  assert.ok(breadth?.challenge && breadth.challenge !== "jazz");
+});
+
 test("songs from the chosen decades rank higher", async () => {
   const provider: Provider = {
     id: "years",
