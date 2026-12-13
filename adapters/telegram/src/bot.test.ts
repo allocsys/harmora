@@ -132,20 +132,21 @@ test("low ratings on new artists ask once what is wrong and keep the answer", as
   sent.length = 0;
   const caption = () => String(sent.filter((s) => s.method === "editMessageMedia").at(-1)?.params.media.caption);
   for (const { songId } of songs.slice(0, 5)) await press(`r:${songId}:1`);
-  assert.doesNotMatch(caption(), /What's wrong/);
+  assert.doesNotMatch(caption(), /Should I suggest fewer/);
   await press("r:p6:1");
   // The question is part of the card, under its usual buttons, not a new message.
-  assert.match(caption(), /What's wrong/);
+  assert.match(caption(), /Should I suggest fewer/);
   const data = sent.at(-1)!.params.reply_markup.inline_keyboard.map((row: any) => row[0].callback_data);
-  assert.ok(data.includes("c:wrong-era"));
-  assert.ok(data.length > 5);
-  await press("c:wrong-era");
-  assert.doesNotMatch(caption(), /What's wrong/);
+  assert.ok(data.includes("c:yes"));
+  assert.ok(data.includes("c:no") && data.includes("c:other"));
+  await press("c:yes");
+  assert.doesNotMatch(caption(), /Should I suggest fewer/);
   assert.equal(sent.at(-1)!.params.reply_markup.inline_keyboard.length, 3);
   await press("r:p7:1");
-  assert.doesNotMatch(caption(), /What's wrong/);
+  assert.doesNotMatch(caption(), /Should I suggest fewer/);
   assert.ok(!sent.some((s) => s.method === "sendMessage"));
-  assert.deepEqual((await profile())?.proxyFeedback?.complaints, ["wrong-era"]);
+  const [answer] = (await profile())!.proxyFeedback!.answers!;
+  assert.deepEqual(answer && "trait" in answer && [answer.trait, answer.agreed], [{ kind: "tag", value: "pop" }, true]);
 });
 
 test("more songs on a card reuses that message", async () => {
@@ -304,7 +305,10 @@ test("'something else' takes a typed answer instead of saving it as artists", as
   const saved = (await profile())!;
   assert.deepEqual(saved.favoriteArtists, ["Ebi"]);
   assert.equal(saved.proxyFeedback?.note, "too old, and I want Persian");
-  assert.deepEqual([...saved.proxyFeedback!.complaints].sort(), ["other", "wrong-era", "wrong-language"]);
+  assert.deepEqual(
+    saved.proxyFeedback!.answers!.map((a) => "complaint" in a && a.complaint).sort(),
+    ["wrong-era", "wrong-language"],
+  );
   await say("Dariush");
   assert.deepEqual((await profile())!.favoriteArtists, ["Ebi", "Dariush"]);
 });

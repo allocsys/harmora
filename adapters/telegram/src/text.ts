@@ -1,4 +1,4 @@
-import type { ProxyComplaint, RecommendationReason } from "@harmora/core";
+import type { ProxyTrait, RecommendationReason } from "@harmora/core";
 
 export type Lang = "en" | "fa";
 
@@ -25,7 +25,9 @@ const en = {
   expired: "I no longer know that song. Send /suggest for new ones.",
   error: "Something went wrong. Please try again.",
   listen: "▶️ YouTube",
-  askProxy: "The new artists don't seem to be landing. What's wrong with them?",
+  yes: "Yes, fewer of those",
+  no: "No, that's not it",
+  other: "Something else",
   complaintSaved: "Thanks, I'll take that into account.",
   askNote: "Tell me what's wrong in one message. Send /help to skip.",
   noteSaved: "Thanks, noted.",
@@ -54,7 +56,9 @@ const fa: typeof en = {
   expired: "این آهنگ را دیگر ندارم. دوباره /suggest را بفرست.",
   error: "مشکلی پیش آمد. دوباره تلاش کن.",
   listen: "▶️ یوتیوب",
-  askProxy: "انگار خواننده‌های جدید به دلت ننشسته‌اند. مشکلشان چیست؟",
+  yes: "بله، کمتر باشد",
+  no: "نه، مشکل این نیست",
+  other: "چیز دیگر",
   complaintSaved: "ممنون، در نظر می‌گیرم.",
   askNote: "در یک پیام بنویس مشکل چیست. برای رد کردن /help را بفرست.",
   noteSaved: "ممنون، یادداشت شد.",
@@ -62,13 +66,25 @@ const fa: typeof en = {
 
 export const TEXT: Readonly<Record<Lang, typeof en>> = { en, fa };
 
-export const COMPLAINTS: Readonly<Record<ProxyComplaint, Readonly<Record<Lang, string>>>> = {
-  "too-different": { en: "Too different from what I like", fa: "خیلی با سلیقه‌ام فرق دارد" },
-  "wrong-language": { en: "Wrong language or region", fa: "زبان یا منطقه‌اش مناسب نیست" },
-  "wrong-era": { en: "Too old or too new", fa: "خیلی قدیمی یا خیلی جدید است" },
-  "already-known": { en: "I already know them", fa: "از قبل می‌شناسمشان" },
-  other: { en: "Something else", fa: "چیز دیگر" },
-};
+/** The yes/no question about what the low-rated new artists have in common. */
+export function askAbout(trait: ProxyTrait, lang: Lang): string {
+  const isFa = lang === "fa";
+  let what: string;
+  if (trait.kind === "script") {
+    what =
+      trait.value === "persian"
+        ? isFa ? "آهنگ‌های فارسی" : "Persian-script songs"
+        : isFa ? "آهنگ‌های غیرفارسی" : "Latin-script songs";
+  } else if (trait.kind === "country") {
+    const name = new Intl.DisplayNames([lang], { type: "region" }).of(trait.value) ?? trait.value;
+    what = isFa ? `خواننده‌هایی از ${name}` : `artists from ${name}`;
+  } else {
+    what = isFa ? `سبک «${trait.value}»` : `“${trait.value}” songs`;
+  }
+  return isFa
+    ? `از خواننده‌های جدید، بیشتر به ${what} امتیاز کم داده‌ای. کمتر پیشنهاد بدهم؟`
+    : `Among new artists, your low ratings are mostly for ${what}. Should I suggest fewer?`;
+}
 
 export function describeReason(reason: RecommendationReason, lang: Lang): string {
   const isFa = lang === "fa";

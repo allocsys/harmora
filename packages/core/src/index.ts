@@ -24,7 +24,9 @@ export type {
 } from "./engine.ts";
 export type {
   ProfileInput,
+  ProxyAnswer,
   ProxyComplaint,
+  ProxyTrait,
   ProxyFeedback,
   StoredRating,
   StoredSong,
@@ -35,3 +37,4 @@ export type {
 export type { LikedSong, ProxyFeedbackState } from "./engine.ts";
 export { withCache, withStoredArtistInfo } from "./cache.ts";
 export type { ArtistInfoStore, CacheOptions } from "./cache.ts";
+export { activeAnswers } from "./feedback.ts";

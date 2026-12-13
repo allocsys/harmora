@@ -1,12 +1,28 @@
 import type { RatingValue, RecommendationGroup, Track, TrackRef, UserId } from "./types.ts";
 
-/** What a listener can say is wrong with the suggestions that are new to them. */
-export type ProxyComplaint = "too-different" | "wrong-language" | "wrong-era" | "already-known" | "other";
+/** A reason a listener can give in their own words. */
+export type ProxyComplaint = "too-different" | "wrong-language" | "wrong-era" | "already-known";
+
+/** Something that songs can have in common, which a listener may turn out not to like. */
+export interface ProxyTrait {
+  readonly kind: "script" | "country" | "tag";
+  /** "persian" or "latin", an ISO 3166-1 alpha-2 code, or a normalized tag. */
+  readonly value: string;
+}
+
+/** One answer. It counts for less with every later rating. */
+export type ProxyAnswer = { readonly at: number } & (
+  | { readonly trait: ProxyTrait; readonly agreed: boolean }
+  | { readonly complaint: ProxyComplaint }
+);
 
 /** Kept by the engine: when the listener was last asked about proxy suggestions, and what they answered. */
 export interface ProxyFeedback {
   readonly askedAt: number;
-  readonly complaints: readonly ProxyComplaint[];
+  /** The trait asked about, until it is answered. */
+  readonly pending?: ProxyTrait;
+  /** Missing on profiles saved before answers faded; their old complaints are ignored. */
+  readonly answers?: readonly ProxyAnswer[];
   /** The listener's latest answer in their own words. */
   readonly note?: string;
 }
