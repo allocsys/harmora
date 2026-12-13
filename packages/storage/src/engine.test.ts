@@ -377,6 +377,58 @@ test("songs from the chosen decades rank higher", async () => {
   await assert.rejects(() => engine.createProfile({ decades: [1985] }), RangeError);
 });
 
+test("inferred taste lists what the ratings say, and each correction takes effect", async () => {
+  const { engine, store } = setup(catalog);
+  const { userId } = await engine.createProfile({ favoriteArtists: ["Fav"], genres: ["rock"] });
+  const rate = async (id: string, artist: string, tags: string[], value: 1 | 2 | 3 | 4 | 5) => {
+    await store.saveSongs(userId, [{ songId: id, track: t(artist, id, tags) }]);
+    await engine.recordRating(userId, id, value);
+  };
+  await rate("a1", "Loved", ["dreamy", "rock"], 5);
+  await rate("a2", "Loved", ["dreamy"], 4);
+  await rate("b1", "Hated", ["noise"], 1);
+  await rate("c1", "Fav", ["dreamy"], 5);
+
+  const taste = await engine.inferredTaste(userId);
+  assert.deepEqual(taste.artists.map((a) => a.name), ["Loved"], "favorites are not repeated");
+  assert.equal(taste.artists[0]?.weight, 1.5);
+  assert.deepEqual(taste.pushedDown.map((a) => a.name), ["Hated"]);
+  assert.deepEqual(taste.tags.map((x) => x.name), ["dreamy"], "picked genres are not repeated");
+
+  await engine.pinArtist(userId, "Loved");
+  await engine.avoidArtist(userId, "Hated");
+  const after = await engine.inferredTaste(userId);
+  assert.deepEqual([after.artists, after.pushedDown], [[], []]);
+  const profile = (await store.getProfile(userId))!;
+  assert.deepEqual(profile.favoriteArtists, ["Fav", "Loved"]);
+  assert.deepEqual(profile.avoidArtists, ["Hated"]);
+
+  await rate("d1", "Meh", ["dull"], 2);
+  assert.deepEqual((await engine.inferredTaste(userId)).pushedDown.map((a) => a.name), ["Meh"]);
+  await engine.resetArtist(userId, "meh");
+  assert.deepEqual((await engine.inferredTaste(userId)).pushedDown, []);
+  assert.ok(!(await engine.inferredTaste(userId)).tags.some((x) => x.name === "dull"));
+
+  await engine.pinTag(userId, "dreamy");
+  assert.deepEqual((await store.getProfile(userId))!.genres, ["rock", "dreamy"]);
+  await engine.muteTag(userId, "Dreamy");
+  const muted = (await store.getProfile(userId))!;
+  assert.deepEqual([muted.genres, muted.mutedTags], [["rock"], ["dreamy"]]);
+  await engine.unmuteTag(userId, "dreamy");
+  assert.equal((await store.getProfile(userId))!.mutedTags, undefined);
+});
+
+test("a muted style hides every song with that tag", async () => {
+  const provider: Provider = {
+    id: "tagged",
+    tracksByTag: async () => [t("A", "Loud", ["noise"]), t("B", "Soft", ["calm"])],
+  };
+  const { engine } = setup(provider);
+  const { userId } = await engine.createProfile({ mutedTags: ["Noise"] });
+  const titles = (await engine.recommend(userId, { count: 5, mood: "pop" })).songs.map((s) => s.track.title);
+  assert.deepEqual(titles, ["Soft"]);
+});
+
 test("picked genres and every chosen region are fetched", async () => {
   const asked: string[] = [];
   const registry = new ProviderRegistry();

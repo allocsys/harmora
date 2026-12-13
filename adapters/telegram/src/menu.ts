@@ -66,6 +66,16 @@ const en = {
   askAge: "Send your age as a number (10 to 100).",
   badAge: "Please send a number between 10 and 100.",
   clearAge: "Clear my age",
+  learned: "🧠 What I learned",
+  learnedHome: "Here is what I picked up from your ratings. Check it and correct me.",
+  learnedArtists: "🎤 Artists you seem to like",
+  learnedTags: "🎼 Styles you seem to like",
+  learnedDown: "⬇️ Pushed down",
+  artistsHint: "📌 makes a favorite, 🚫 hides them.",
+  tagsHint: "📌 picks the genre, 🔇 hides every song with it.",
+  downHint: "Tap one to stop counting your ratings against them.",
+  mutedHint: "Hidden styles. Tap to show them again:",
+  noneYet: "Nothing here yet. Rate some songs first.",
   suggest: "🎵 Suggest songs",
 };
 
@@ -103,6 +113,16 @@ const fa: typeof en = {
   askAge: "سنت را به‌صورت عدد بفرست (۱۰ تا ۱۰۰).",
   badAge: "لطفاً عددی بین ۱۰ و ۱۰۰ بفرست.",
   clearAge: "پاک کردن سن",
+  learned: "🧠 چی یاد گرفتم",
+  learnedHome: "این‌ها چیزهایی است که از امتیازهایت یاد گرفتم. بررسی کن و اصلاحم کن.",
+  learnedArtists: "🎤 خواننده‌هایی که انگار دوست داری",
+  learnedTags: "🎼 سبک‌هایی که انگار دوست داری",
+  learnedDown: "⬇️ پایین‌تر برده‌شده",
+  artistsHint: "📌 محبوبش می‌کند، 🚫 حذفش می‌کند.",
+  tagsHint: "📌 سبک را انتخاب می‌کند، 🔇 همه‌ی آهنگ‌های آن را مخفی می‌کند.",
+  downHint: "برای اینکه امتیازهایت دیگر علیه آن‌ها حساب نشود روی نامشان بزن.",
+  mutedHint: "سبک‌های مخفی. برای نمایش دوباره روی آن بزن:",
+  noneYet: "هنوز چیزی اینجا نیست. اول چند آهنگ امتیاز بده.",
   suggest: "🎵 آهنگ پیشنهاد بده",
 };
 
@@ -140,6 +160,7 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
         [{ text: t.artists, callback_data: "m:a:0" }, { text: t.genres, callback_data: "m:g" }],
         [{ text: t.regions, callback_data: "m:r" }, { text: t.songs, callback_data: "m:s:0" }],
         [{ text: t.avoided, callback_data: "m:v:0" }],
+        [{ text: t.learned, callback_data: "m:i" }],
         [{ text: t.steer, callback_data: "m:t" }],
         [{ text: t.suggest, callback_data: "go" }],
       ],
@@ -214,16 +235,19 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
     return { text: title, buttons };
   }
 
-  const genres = (lang: Lang, profile: UserProfile) =>
-    toggles(
-      lang,
-      TEXT[lang].genreList,
-      GENRES.map(([tag, english, persian]) => ({
+  const genres = (lang: Lang, profile: UserProfile) => {
+    const presets = new Set(GENRES.map(([tag]) => tag));
+    // Genres pinned from "What I learned" may not be presets; show them so they can be removed.
+    const custom = (profile.genres ?? []).filter((tag) => !presets.has(tag));
+    return toggles(lang, TEXT[lang].genreList, [
+      ...GENRES.map(([tag, english, persian]) => ({
         label: lang === "fa" ? persian : english,
         on: profile.genres?.includes(tag) ?? false,
         data: `m:gt:${tag}`,
       })),
-    );
+      ...custom.map((tag) => ({ label: tag, on: true, data: `m:gx:${idOf(tag)}` })),
+    ]);
+  };
 
   const regionsOf = (profile: UserProfile) => [
     ...new Set([...(profile.country ? [profile.country] : []), ...(profile.regions ?? [])]),
@@ -277,6 +301,56 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
       "m:t",
     );
 
+  const signed = (weight: number) => `${weight > 0 ? "+" : ""}${weight.toFixed(1)}`;
+
+  function learnedHome(lang: Lang): Screen {
+    const t = TEXT[lang];
+    return {
+      text: t.learnedHome,
+      buttons: [
+        [{ text: t.learnedArtists, callback_data: "m:ia" }],
+        [{ text: t.learnedTags, callback_data: "m:it" }],
+        [{ text: t.learnedDown, callback_data: "m:id" }],
+        [back(lang)],
+      ],
+    };
+  }
+
+  async function learnedArtists(lang: Lang, profile: UserProfile): Promise<Screen> {
+    const t = TEXT[lang];
+    const { artists } = await engine.inferredTaste(profile.userId);
+    const buttons: Button[][] = artists.map(({ name, weight }) => [
+      { text: `📌 ${name} (${signed(weight)})`, callback_data: `m:ipa:${idOf(name)}` },
+      { text: "🚫", callback_data: `m:iba:${idOf(name)}` },
+    ]);
+    buttons.push([back(lang, "m:i")]);
+    return { text: `${t.learnedArtists}\n\n${artists.length === 0 ? t.noneYet : t.artistsHint}`, buttons };
+  }
+
+  async function learnedDown(lang: Lang, profile: UserProfile): Promise<Screen> {
+    const t = TEXT[lang];
+    const { pushedDown } = await engine.inferredTaste(profile.userId);
+    const buttons: Button[][] = pushedDown.map(({ name, weight }) => [
+      { text: `↩ ${name} (${signed(weight)})`, callback_data: `m:ir:${idOf(name)}` },
+    ]);
+    buttons.push([back(lang, "m:i")]);
+    return { text: `${t.learnedDown}\n\n${pushedDown.length === 0 ? t.noneYet : t.downHint}`, buttons };
+  }
+
+  async function learnedTags(lang: Lang, profile: UserProfile): Promise<Screen> {
+    const t = TEXT[lang];
+    const { tags } = await engine.inferredTaste(profile.userId);
+    const muted = profile.mutedTags ?? [];
+    const buttons: Button[][] = tags.map(({ name, weight }) => [
+      { text: `📌 ${name} (${signed(weight)})`, callback_data: `m:itp:${idOf(name)}` },
+      { text: "🔇", callback_data: `m:itm:${idOf(name)}` },
+    ]);
+    for (const tag of muted) buttons.push([{ text: `↩ ${tag}`, callback_data: `m:itu:${idOf(tag)}` }]);
+    buttons.push([back(lang, "m:i")]);
+    const text = [t.learnedTags, tags.length === 0 ? t.noneYet : t.tagsHint, ...(muted.length > 0 ? [t.mutedHint] : [])];
+    return { text: text.join("\n\n"), buttons };
+  }
+
   const toggled = (list: readonly string[], value: string) =>
     list.includes(value) ? list.filter((v) => v !== value) : [...list, value];
 
@@ -291,6 +365,44 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
       case "ax": {
         const favoriteArtists = profile.favoriteArtists.filter((name) => idOf(name) !== value);
         return artists(lang, await engine.updateProfile(profile.userId, { favoriteArtists }));
+      }
+      case "gx": {
+        const remaining = (profile.genres ?? []).filter((tag) => idOf(tag) !== value);
+        return genres(lang, await engine.updateProfile(profile.userId, { genres: remaining }));
+      }
+      case "i":
+        return learnedHome(lang);
+      case "ia":
+        return learnedArtists(lang, profile);
+      case "ipa":
+      case "iba": {
+        const found = (await engine.inferredTaste(profile.userId, 50)).artists.find((i) => idOf(i.name) === value);
+        if (found !== undefined) {
+          if (action === "ipa") await engine.pinArtist(profile.userId, found.name);
+          else await engine.avoidArtist(profile.userId, found.name);
+        }
+        return learnedArtists(lang, profile);
+      }
+      case "id":
+        return learnedDown(lang, profile);
+      case "ir": {
+        const found = (await engine.inferredTaste(profile.userId, 50)).pushedDown.find((i) => idOf(i.name) === value);
+        if (found !== undefined) await engine.resetArtist(profile.userId, found.name);
+        return learnedDown(lang, profile);
+      }
+      case "it":
+        return learnedTags(lang, profile);
+      case "itp":
+      case "itm": {
+        const found = (await engine.inferredTaste(profile.userId, 50)).tags.find((i) => idOf(i.name) === value);
+        if (found === undefined) return learnedTags(lang, profile);
+        const updated =
+          action === "itp" ? await engine.pinTag(profile.userId, found.name) : await engine.muteTag(profile.userId, found.name);
+        return learnedTags(lang, updated);
+      }
+      case "itu": {
+        const tag = (profile.mutedTags ?? []).find((t) => idOf(t) === value);
+        return learnedTags(lang, tag === undefined ? profile : await engine.unmuteTag(profile.userId, tag));
       }
       case "t":
         return steer(lang, profile);

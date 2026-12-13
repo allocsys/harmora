@@ -37,7 +37,7 @@ export type {
   UserStore,
   RatingFilter,
 } from "./user.ts";
-export type { LikedSong, ProxyFeedbackState, ProxyLow } from "./engine.ts";
+export type { InferredItem, InferredTaste, LikedSong, ProxyFeedbackState, ProxyLow } from "./engine.ts";
 export { withCache, withStoredArtistInfo } from "./cache.ts";
 export type { ArtistInfoStore, CacheOptions } from "./cache.ts";
 export { activeAnswers } from "./feedback.ts";
