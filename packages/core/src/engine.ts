@@ -92,6 +92,12 @@ export interface RecommendOptions {
    * languages: they asked to look around there.
    */
   readonly chart?: string;
+  /**
+   * Deals only songs still under the radar: ones with a known popularity below
+   * `EMERGING_POPULARITY`. Songs with no popularity reading are left out, since they can't be
+   * called underground.
+   */
+  readonly emerging?: boolean;
   /** Deals only songs close to this one: its similar tracks and similar artists. */
   readonly like?: TrackRef;
   readonly count: number;
@@ -172,6 +178,8 @@ export interface Collections {
 
 /** Below this, a song counts as a hidden gem. */
 const GEM_POPULARITY = 0.35;
+/** The popularity under which a song counts as emerging (Deezer rank below about 150,000). */
+const EMERGING_POPULARITY = 0.15;
 
 /** Songs rated this long ago count as ones to hear again. */
 const REDISCOVER_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
@@ -503,6 +511,7 @@ export class RecommendationEngine {
       const liking = taste.artists.get(artist) ?? 0;
       if (known.has(id) || knownWorks.has(workOf(item.track)) || avoided.has(artist) || liking <= REJECTED_TASTE) continue;
       if (options.moodOnly && !item.sources.has("mood")) continue;
+      if (options.emerging && !(item.track.popularity !== undefined && item.track.popularity < EMERGING_POPULARITY)) continue;
       const strict = profile.strictLanguage && profile.languages.length > 0 && options.chart === undefined;
       if (strict && !languageAllowed(item.track, profile.languages)) continue;
       if (profile.hideExplicit && item.track.explicit === true) continue;

@@ -423,6 +423,21 @@ test("exploring a country deals only its chart, even outside strict languages", 
   assert.deepEqual(songs.map((s) => s.track.title), ["TR song"]);
 });
 
+test("emerging radar deals only songs with a known low popularity", async () => {
+  const provider: Provider = {
+    id: "radar",
+    artistTopTracks: async () => [
+      { ...t("Big", "Hit"), popularity: 0.9 },
+      { ...t("Small", "Quiet"), popularity: 0.05 },
+      { ...t("Unknown", "Unread") },
+    ],
+  };
+  const { engine } = setup(provider);
+  const { userId } = await engine.createProfile({ favoriteArtists: ["Fav"] });
+  const { songs } = await engine.recommend(userId, { count: 8, emerging: true });
+  assert.deepEqual(songs.map((s) => s.track.title), ["Quiet"]);
+});
+
 test("songs from the chosen decades rank higher", async () => {
   const provider: Provider = {
     id: "years",
