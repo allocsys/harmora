@@ -94,6 +94,7 @@ void api("setMyCommands", {
   commands: [
     { command: "suggest", description: "Get songs (add a mood if you like)" },
     { command: "battle", description: "This or that: teach me your taste" },
+    { command: "blind", description: "Rate songs before you see who sings them" },
     { command: "menu", description: "My artists, genres, regions and liked songs" },
     { command: "help", description: "What I can do" },
     { command: "delete", description: "Erase my data" },

@@ -13,6 +13,9 @@ import type { Lang } from "./text.ts";
 const PLATFORM = "telegram";
 const SONGS_PER_REQUEST = 8;
 const CALIBRATION_SONGS = 5;
+/** A blind set is short; more are asked for because only songs with a preview can be judged unseen. */
+const BLIND_SONGS = 5;
+const BLIND_CANDIDATES = 12;
 /** Names from one message that are checked against the catalogues. */
 const MAX_CHECKED_NAMES = 5;
 const MAX_DECKS = 500;
@@ -95,8 +98,8 @@ function question({ lows, trait, picked }: Asking, lang: Lang): { text: string; 
   };
 }
 
-/** What a search is for: a batch of suggestions, a taste check, or a "this or that" battle. */
-type SearchKind = "batch" | "calibrate" | "battle";
+/** What a search is for: a batch of suggestions, a taste check, a "this or that" battle, or a blind set. */
+type SearchKind = "batch" | "calibrate" | "battle" | "blind";
 
 /** One batch of suggestions, browsed inside a single message. */
 interface Deck {
@@ -106,6 +109,8 @@ interface Deck {
   index: number;
   /** A taste check: thumbs instead of stars, one song after another. */
   readonly calibrating?: boolean;
+  /** Each song stays anonymous until it is rated. */
+  readonly blind?: boolean;
   /** Whether the card is also asking what is wrong with the new artists. */
   asking?: Asking | undefined;
 }
@@ -120,25 +125,30 @@ function card(deck: Deck) {
   const { track } = song;
   const reason = song.reasons[0];
   const rated = ratings.get(song.songId);
+  const hidden = deck.blind === true && rated === undefined;
   const query = encodeURIComponent(`${track.artist} ${track.title}`);
   const nav: Button[] = [];
-  if (index > 0) nav.push({ text: t.back, callback_data: `p:${index - 1}` });
+  const turn = deck.blind ? "bp" : "p";
+  if (index > 0) nav.push({ text: t.back, callback_data: `${turn}:${index - 1}` });
   nav.push(
     index < songs.length - 1
-      ? { text: t.next, callback_data: `p:${index + 1}` }
-      : { text: t.more, callback_data: "go" },
+      ? { text: t.next, callback_data: `${turn}:${index + 1}` }
+      : { text: t.more, callback_data: deck.blind ? "blind" : "go" },
   );
-  const stars = [1, 2, 3, 4, 5].map((n) => ({ text: rated === n ? `✅ ${n}` : `${n}⭐`, callback_data: `r:${song.songId}:${n}` }));
+  const stars = [1, 2, 3, 4, 5].map((n) => ({ text: rated === n ? `✅ ${n}` : `${n}⭐`, callback_data: `${deck.blind ? "q" : "r"}:${song.songId}:${n}` }));
   const thumbs = (["down", "skip", "up"] as const).map((id) => ({
     text: { down: "👎", skip: "⏭", up: "👍" }[id],
     callback_data: `k:${song.songId}:${id}`,
   }));
   const asked = deck.asking ? question(deck.asking, lang) : undefined;
   return {
-    photo: track.artworkUrl ?? PLACEHOLDER_COVER,
+    // Cover, names and reason would all give the artist away.
+    photo: hidden ? PLACEHOLDER_COVER : (track.artworkUrl ?? PLACEHOLDER_COVER),
     caption:
-      `<b>${escapeHtml(track.title)}</b>\n${escapeHtml(track.artist)}\n\n` +
-      (reason ? `<i>${escapeHtml(describeReason(reason, lang))}</i>\n` : "") +
+      (hidden
+        ? `<b>${t.mystery}</b>\n${t.blindHint}\n\n`
+        : `<b>${escapeHtml(track.title)}</b>\n${escapeHtml(track.artist)}\n\n` +
+          (reason ? `<i>${escapeHtml(describeReason(reason, lang))}</i>\n` : "")) +
       `${index + 1} / ${songs.length}` +
       (deck.calibrating ? `\n${t.calibrateHint}` : "") +
       (asked ? `\n\n${escapeHtml(asked.text)}` : ""),
@@ -148,7 +158,7 @@ function card(deck: Deck) {
         [
           // The preview link expires within minutes, so the tap fetches a fresh one.
           track.previewUrl
-            ? { text: t.preview, callback_data: `v:${song.songId}` }
+            ? { text: t.preview, callback_data: `${hidden ? "bv" : "v"}:${song.songId}` }
             : { text: t.listen, url: `https://www.youtube.com/results?search_query=${query}` },
         ],
         ...(deck.calibrating ? [thumbs] : [stars, nav]),
@@ -282,7 +292,7 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     const lang = langOf(user);
     const calibrating = kind === "calibrate";
     // Taste checks and battles are how a brand-new listener can start, profile or not.
-    const exploring = kind !== "batch";
+    const exploring = kind === "calibrate" || kind === "battle";
     const profile = exploring ? await ensureProfile(user) : await findProfile(user);
     const nothingToGoOn =
       profile &&
@@ -304,6 +314,8 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
             ? { text: TEXT[lang].battleButton, callback_data: "battle" }
             : kind === "calibrate"
               ? { text: TEXT[lang].calibrateButton, callback_data: "cal" }
+              : kind === "blind"
+              ? { text: TEXT[lang].blindButton, callback_data: "blind" }
               : { text: TEXT[lang].more, callback_data: "go" },
         ],
       ],
@@ -321,7 +333,7 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
       result = await engine.recommend(profile.userId, {
         ...(exploring
           ? { count: calibrating ? CALIBRATION_SONGS : BATTLE_SONGS, calibration: true }
-          : { count: SONGS_PER_REQUEST }),
+          : { count: kind === "blind" ? BLIND_CANDIDATES : SONGS_PER_REQUEST }),
         ...(mood !== "" ? { mood } : {}),
       });
     } catch (error) {
@@ -334,7 +346,10 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
       }
       throw error;
     }
-    const { songs, failures } = result;
+    const { failures } = result;
+    // A blind song can only be judged by ear, and a YouTube search link would name it.
+    const songs =
+      kind === "blind" ? result.songs.filter((song) => song.track.previewUrl).slice(0, BLIND_SONGS) : result.songs;
     // They may have erased their data while we searched.
     if (!(await findProfile(user))) return;
     for (const failure of failures) {
@@ -381,7 +396,7 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
       await api("deleteMessage", { chat_id: chatId, message_id: messageId }).catch(() => {});
       return;
     }
-    const deck: Deck = { songs, ratings: new Map(), lang, index: 0, ...(calibrating ? { calibrating } : {}) };
+    const deck: Deck = { songs, ratings: new Map(), lang, index: 0, ...(calibrating ? { calibrating } : {}), ...(kind === "blind" ? { blind: true } : {}) };
     if (cardId !== undefined) {
       decks.set(`${chatId}:${cardId}`, deck);
       return showCard(chatId, cardId, deck);
@@ -455,7 +470,7 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
   }
 
   /** Sends a preview as audio in the chat, from a link fetched just now. */
-  async function onPreview(query: CallbackQuery, id: string, release: () => void): Promise<void> {
+  async function onPreview(query: CallbackQuery, id: string, release: () => void, hidden: boolean): Promise<void> {
     const t = TEXT[langOf(query.from)];
     const chatId = query.message?.chat.id;
     const userId = await store.findUserByAccount(PLATFORM, String(query.from.id));
@@ -486,12 +501,14 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
       }
       if (preview === undefined) return void (await answer(t.noPreview));
       await answer();
+      const title = hidden ? t.mystery : preview.title;
+      const performer = hidden ? "???" : preview.artist;
       try {
-        await api("sendAudio", { chat_id: chatId, audio: preview.url, title: preview.title, performer: preview.artist });
+        await api("sendAudio", { chat_id: chatId, audio: preview.url, title, performer });
       } catch (error) {
         // If Telegram can't fetch it, the link itself still works for a few minutes.
         log(`preview: ${error instanceof Error ? error.message : String(error)}`);
-        await send(chatId, `${preview.title} — ${preview.artist}\n${preview.url}`);
+        await send(chatId, `${hidden ? title : `${title} — ${performer}`}\n${preview.url}`);
       }
     } finally {
       previewing.delete(query.from.id);
@@ -609,6 +626,8 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
       await menu.open(chatId, user);
     } else if (command === "battle") {
       await suggest(chatId, user, release, "", undefined, "battle");
+    } else if (command === "blind") {
+      await suggest(chatId, user, release, "", undefined, "blind");
     } else if (command === "suggest") {
       await suggest(chatId, user, release, argument.slice(0, MAX_NAME_LENGTH));
     } else if (command === "avoid") {
@@ -654,7 +673,7 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     const messageId = query.message?.message_id;
     const deck = decks.get(`${chatId}:${messageId}`);
 
-    const page = /^p:(\d{1,2})$/.exec(data);
+    const page = /^b?p:(\d{1,2})$/.exec(data);
     if (data === "go" || page) {
       await answer();
       if (chatId === undefined || messageId === undefined) return;
@@ -664,7 +683,14 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
         deck.asking = undefined;
         return showCard(chatId, messageId, deck);
       }
-      return suggest(chatId, query.from, release, "", query.message?.photo ? messageId : undefined);
+      const kind = data.startsWith("bp:") ? "blind" : "batch";
+      return suggest(chatId, query.from, release, "", query.message?.photo ? messageId : undefined, kind);
+    }
+
+    if (data === "blind") {
+      await answer();
+      if (chatId === undefined || messageId === undefined) return;
+      return suggest(chatId, query.from, release, "", query.message?.photo ? messageId : undefined, "blind");
     }
 
     if (data === "cal") {
@@ -690,8 +716,8 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
       return;
     }
 
-    const preview = /^v:([\w-]{1,32})$/.exec(data);
-    if (preview) return onPreview(query, preview[1]!, release);
+    const preview = /^(b?)v:([\w-]{1,32})$/.exec(data);
+    if (preview) return onPreview(query, preview[2]!, release, preview[1] === "b");
 
     const tap = /^b:(\d):(a|b|neither|stop)$/.exec(data);
     if (tap) return onBattle(query, Number(tap[1]), tap[2] as "a" | "b" | "neither" | "stop");
@@ -768,10 +794,16 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
       return showCard(chatId, messageId, deck);
     }
 
-    const match = /^r:([\w-]+):([1-5])$/.exec(data);
+    const match = /^[rq]:([\w-]+):([1-5])$/.exec(data);
     const userId = await store.findUserByAccount(PLATFORM, String(query.from.id));
     if (!match?.[1] || userId === undefined) return void (await answer(t.expired));
     const value = Number(match[2]) as RatingValue;
+    const blind = data.startsWith("q:");
+    if (blind) {
+      // Without the card there is nothing to reveal; after the reveal the rating is no longer blind.
+      if (!deck?.blind) return void (await answer(t.expired));
+      if (deck.ratings.has(match[1])) return void (await answer(t.alreadyRated));
+    }
     try {
       await engine.recordRating(userId, match[1], value);
     } catch (error) {
@@ -782,8 +814,8 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     // Without a card to show it on, any question waits for the next rating.
     if (!deck || chatId === undefined || messageId === undefined) return;
     deck.ratings.set(match[1], value);
-    // Rating a song moves on to the next one.
-    if (deck.songs[deck.index]?.songId === match[1] && deck.index < deck.songs.length - 1) deck.index++;
+    // Rating a song moves on to the next one; a blind song stays to be revealed.
+    if (!blind && deck.songs[deck.index]?.songId === match[1] && deck.index < deck.songs.length - 1) deck.index++;
     // The engine says when enough new songs were rated low; the question goes on the card.
     const { due, lows, trait } = await engine.proxyFeedback(userId);
     // An unanswered question stays on the card until a newer one replaces it.

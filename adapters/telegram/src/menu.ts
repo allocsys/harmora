@@ -177,6 +177,7 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
         [{ text: t.suggest, callback_data: "go" }],
         [{ text: TEXTS[lang].calibrateButton, callback_data: "cal" }],
         [{ text: TEXTS[lang].battleButton, callback_data: "battle" }],
+        [{ text: TEXTS[lang].blindButton, callback_data: "blind" }],
       ],
     };
   }
