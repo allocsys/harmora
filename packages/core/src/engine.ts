@@ -220,7 +220,12 @@ const GROUPS: readonly RecommendationGroup[] = ["favorite", "proxy", "wildcard"]
  * rest wildcards (4 / 3 / 1 of 8); familiar leans on favorites, adventurous on the other two.
  */
 function quotas(count: number, adventure: Adventure = "balanced"): Record<RecommendationGroup, number> {
-  const [favorites, proxies] = { familiar: [0.75, 0.25], balanced: [0.5, 0.375], adventurous: [0.25, 0.375] }[adventure];
+  const shares: Record<Adventure, { favorites: number; proxies: number }> = {
+    familiar: { favorites: 0.75, proxies: 0.25 },
+    balanced: { favorites: 0.5, proxies: 0.375 },
+    adventurous: { favorites: 0.25, proxies: 0.375 },
+  };
+  const { favorites, proxies } = shares[adventure];
   const favorite = Math.ceil(count * favorites);
   const proxy = Math.min(Math.round(count * proxies), count - favorite);
   return { favorite, proxy, wildcard: count - favorite - proxy };
