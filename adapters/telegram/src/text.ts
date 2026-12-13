@@ -17,6 +17,8 @@ const en = {
   knownNoted: "I won't suggest it again.",
   knownCleared: "Mark removed.",
   moreLike: "➕ More like this",
+  deepDive: "🎤 Deep-dive this artist",
+  artistUsage: "Send /artist and a name, like /artist Googoosh, for their best-known songs first and the deep cuts after.",
   rediscoverButton: "🔁 Rediscover",
   rediscoverHint: "From your liked songs. Still a favorite?",
   rediscoverNone: "Rate a few songs 4 or 5 first, then I can bring them back.",
@@ -101,6 +103,8 @@ const fa: typeof en = {
   knownNoted: "دیگر پیشنهادش نمی‌کنم.",
   knownCleared: "نشان برداشته شد.",
   moreLike: "➕ شبیه این بیشتر",
+  deepDive: "🎤 گشت در آثار این خواننده",
+  artistUsage: "/artist و یک نام بفرست، مثل /artist گوگوش، تا اول معروف‌ترین آهنگ‌هایش و بعد آهنگ‌های کمتر شنیده‌شده را ببینی.",
   rediscoverButton: "🔁 دوباره‌شنیدن",
   rediscoverHint: "از آهنگ‌های محبوبت. هنوز دوستش داری؟",
   rediscoverNone: "اول چند آهنگ را ۴ یا ۵ امتیاز بده تا بتوانم برگردانمشان.",
@@ -201,6 +205,8 @@ export function describeReason(reason: RecommendationReason, lang: Lang): string
       return isFa ? `چون ${reason.seed} را دوست داری` : `Because you like ${reason.seed}`;
     case "favorite-artist":
       return isFa ? "از خواننده‌ای که دوست داری" : "From an artist you like";
+    case "artist-catalog":
+      return isFa ? `از آثار ${reason.artist}` : `From ${reason.artist}'s catalog`;
     case "tag":
       return isFa ? `سبک ${reason.tag}` : `${reason.tag} you like`;
     case "mood":

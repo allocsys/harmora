@@ -215,10 +215,13 @@ function card(deck: Deck) {
   // Only new suggestions can be "known already" or worth following.
   const followRow: Button[][] =
     !deck.blind && !deck.calibrating && !deck.rediscover
-      ? [[
-          { text: deck.known?.has(song.songId) ? t.knownOn : t.knowIt, callback_data: `al:${song.songId}` },
-          { text: t.moreLike, callback_data: `ml:${song.songId}` },
-        ]]
+      ? [
+          [{ text: t.deepDive, callback_data: `ad:${song.songId}` }],
+          [
+            { text: deck.known?.has(song.songId) ? t.knownOn : t.knowIt, callback_data: `al:${song.songId}` },
+            { text: t.moreLike, callback_data: `ml:${song.songId}` },
+          ],
+        ]
       : [];
   return {
     // Cover, names and reason would all give the artist away.
@@ -514,7 +517,7 @@ export function createBot({
    * `release` lets this person's next updates run while the search goes on, so
    * ratings and paging don't wait for it. Only one search runs at a time.
    */
-  async function suggest(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number, kind: SearchKind = "batch", only: Pick<RecommendOptions, "moodOnly" | "like" | "chart" | "emerging" | "albums"> = {}): Promise<void> {
+  async function suggest(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number, kind: SearchKind = "batch", only: Pick<RecommendOptions, "moodOnly" | "like" | "chart" | "emerging" | "albums" | "artist"> = {}): Promise<void> {
     const t = TEXT[langOf(user)];
     if (searching.has(user.id)) return void (await send(chatId, t.busy));
     // Everyone shares the sources' quotas: past a few searches at once, wait for one to end.
@@ -528,13 +531,13 @@ export function createBot({
     }
   }
 
-  async function search(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId: number | undefined, kind: SearchKind, only: Pick<RecommendOptions, "moodOnly" | "like" | "chart" | "emerging" | "albums">): Promise<void> {
+  async function search(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId: number | undefined, kind: SearchKind, only: Pick<RecommendOptions, "moodOnly" | "like" | "chart" | "emerging" | "albums" | "artist">): Promise<void> {
     const lang = langOf(user);
     const calibrating = kind === "calibrate";
     // Taste checks, battles and blind sets are how a brand-new listener can start, profile or not.
     let exploring = kind === "calibrate" || kind === "battle";
     // Looking around a country needs nothing about the listener either.
-    const touring = only.chart !== undefined;
+    const touring = only.chart !== undefined || only.artist !== undefined;
     const profile = exploring || touring || kind === "blind" ? await ensureProfile(user) : await findProfile(user);
     const nothingToGoOn =
       profile &&
@@ -948,6 +951,9 @@ export function createBot({
       await suggest(chatId, user, release, "", undefined, "blind");
     } else if (command === "suggest") {
       await suggest(chatId, user, release, argument.slice(0, MAX_NAME_LENGTH));
+    } else if (command === "artist") {
+      if (argument === "") return void (await send(chatId, t.artistUsage));
+      await suggest(chatId, user, release, "", undefined, "batch", { artist: argument.slice(0, MAX_NAME_LENGTH) });
     } else if (command === "avoid") {
       await avoid(chatId, user, argument);
     } else if (command === "country") {
@@ -1159,12 +1165,16 @@ export function createBot({
       return;
     }
 
-    const follow = /^(al|ml):([\w-]+)$/.exec(data);
+    const follow = /^(al|ml|ad):([\w-]+)$/.exec(data);
     if (follow) {
       const owner = await store.findUserByAccount(PLATFORM, String(query.from.id));
       const song = deck?.songs.find((s) => s.songId === follow[2]);
       if (owner === undefined || !deck || !song || chatId === undefined || messageId === undefined) {
         return void (await answer(t.expired));
+      }
+      if (follow[1] === "ad") {
+        await answer();
+        return suggest(chatId, query.from, release, "", undefined, "batch", { artist: song.track.artist });
       }
       if (follow[1] === "ml") {
         await answer();
