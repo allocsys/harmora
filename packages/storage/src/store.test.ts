@@ -40,6 +40,20 @@ test(`${kind}: links platform accounts and refuses to steal one`, async () => {
   await assert.rejects(() => store.linkAccount("nobody", "web", "1"), /Unknown user/);
 });
 
+test(`${kind}: remembers why a song was picked, and copes with songs saved without it`, async () => {
+  const store = await create();
+  await store.createUser(profile("u1"));
+  await store.saveSongs("u1", [
+    { songId: "p", track, group: "proxy" },
+    { songId: "old", track },
+  ]);
+  await store.saveRating("u1", { songId: "p", track, value: 4, ratedAt: 1, group: "proxy" });
+  await store.saveRating("u1", { songId: "old", track, value: 3, ratedAt: 2 });
+  assert.equal((await store.getSong("u1", "p"))?.group, "proxy");
+  assert.equal((await store.getSong("u1", "old"))?.group, undefined);
+  assert.deepEqual((await store.listRatings("u1")).map((r) => r.group), ["proxy", undefined]);
+});
+
 test(`${kind}: deleteUser removes everything about that user only`, async () => {
   const store = await create();
   for (const id of ["u1", "u2"]) {

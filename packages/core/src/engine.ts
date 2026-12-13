@@ -4,8 +4,8 @@ import { normalizeText, trackKey } from "./normalize.ts";
 import type { ProviderFailure, ProviderRegistry, TrackQueryResult } from "./provider.ts";
 import { buildTaste, scoreTrack } from "./scoring.ts";
 import type { SourceKind, Taste } from "./scoring.ts";
-import type { RatingValue, Track, TrackRef, UserId } from "./types.ts";
-import type { ProfileInput, StoredRating, UserProfile, UserStore } from "./user.ts";
+import type { RatingValue, RecommendationGroup, Track, TrackRef, UserId } from "./types.ts";
+import type { ProfileInput, ProxyComplaint, StoredRating, UserProfile, UserStore } from "./user.ts";
 
 const PER_SOURCE_LIMIT = 30;
 const MAX_SEED_TRACKS = 5;
@@ -14,6 +14,12 @@ const MAX_SIMILAR_ARTISTS = 6;
 const MAX_TAGS = 3;
 const MAX_PER_ARTIST = 2;
 const MAX_COUNT = 50;
+const MAX_PROXY_ARTISTS = 8;
+/** A listener whose taste on an artist is this low or lower never sees that artist again. */
+const REJECTED_TASTE = -1;
+/** Proxy ratings needed, and the average at or below which the listener is asked what is wrong. */
+const FEEDBACK_MIN_RATINGS = 6;
+const FEEDBACK_MAX_AVERAGE = 2.5;
 const DEFAULT_MAX_ALIAS_LOOKUPS = 12;
 const DEFAULT_ALIAS_TIMEOUT_MS = 3000;
 
@@ -39,6 +45,7 @@ export interface Recommendation {
   /** Short, stable id to pass back to `recordRating`. */
   readonly songId: string;
   readonly track: Track;
+  readonly group: RecommendationGroup;
   readonly score: number;
   readonly reasons: readonly RecommendationReason[];
 }
@@ -53,6 +60,14 @@ export interface RecommendResult {
   readonly songs: readonly Recommendation[];
   /** Data sources that failed; the songs come from the ones that worked. */
   readonly failures: readonly ProviderFailure[];
+}
+
+/** Whether the listener should be asked what is wrong with the suggestions that are new to them. */
+export interface ProxyFeedbackState {
+  readonly due: boolean;
+  /** Proxy songs rated since the listener was last asked. */
+  readonly ratings: number;
+  readonly average: number;
 }
 
 export interface EngineOptions {
@@ -89,6 +104,7 @@ export function songId(track: TrackRef): string {
 interface Pooled {
   track: Track;
   providerWeight: number;
+  proxySupport: number;
   readonly sources: Set<SourceKind>;
   readonly reasons: Map<string, RecommendationReason>;
 }
@@ -112,7 +128,44 @@ function buildProfile(userId: UserId, input: ProfileInput): UserProfile {
     favoriteArtists: cleanList(input.favoriteArtists),
     favoriteTracks: (input.favoriteTracks ?? []).filter((t) => t.title.trim() !== "" && t.artist.trim() !== ""),
     avoidArtists: cleanList(input.avoidArtists),
+    ...(input.proxyFeedback !== undefined ? { proxyFeedback: input.proxyFeedback } : {}),
   };
+}
+
+/** Moves songs so that the same artist is not heard twice in a row, where the list allows it. */
+function apart<T>(items: readonly T[], artistOf: (item: T) => string): T[] {
+  const out = [...items];
+  for (let i = 1; i < out.length; i++) {
+    const before = artistOf(out[i - 1]!);
+    if (artistOf(out[i]!) !== before) continue;
+    const swap = out.findIndex((item, j) => j > i && artistOf(item) !== before);
+    if (swap > i) [out[i], out[swap]] = [out[swap]!, out[i]!];
+  }
+  return out;
+}
+
+const GROUPS: readonly RecommendationGroup[] = ["favorite", "proxy", "wildcard"];
+
+/** About half favorites, three eighths proxies, the rest wildcards: 4 / 3 / 1 for a batch of 8. */
+function quotas(count: number): Record<RecommendationGroup, number> {
+  const favorite = Math.ceil(count * 0.5);
+  const proxy = Math.min(Math.round(count * 0.375), count - favorite);
+  return { favorite, proxy, wildcard: count - favorite - proxy };
+}
+
+/** Orders picks so the groups alternate, taking from the group with most left and not repeating one. */
+function interleave(picks: Record<RecommendationGroup, Recommendation[]>): Recommendation[] {
+  const left = { favorite: [...picks.favorite], proxy: [...picks.proxy], wildcard: [...picks.wildcard] };
+  const out: Recommendation[] = [];
+  let last: RecommendationGroup | undefined;
+  for (;;) {
+    const next = GROUPS.filter((g) => left[g].length > 0).sort(
+      (a, b) => left[b].length - left[a].length || Number(a === last) - Number(b === last),
+    )[0];
+    if (next === undefined) return out;
+    out.push(left[next].shift()!);
+    last = next;
+  }
 }
 
 export class RecommendationEngine {
@@ -159,7 +212,7 @@ export class RecommendationEngine {
       { maxLookups: this.#maxAliasLookups, timeoutMs: this.#aliasTimeoutMs },
     );
     const taste = buildTaste(profile, ratings, keyOf);
-    const { pool, failures: collectFailures } = await this.#collect(profile, ratings, taste, options.mood);
+    const { pool, proxySupport, failures: collectFailures } = await this.#collect(profile, ratings, taste, options.mood);
     const failures = [...aliasFailures, ...collectFailures];
 
     const avoided = new Set(profile.avoidArtists.map(keyOf));
@@ -168,35 +221,59 @@ export class RecommendationEngine {
     const scored: Recommendation[] = [];
     for (const item of pool.values()) {
       const id = songId(item.track);
-      if (known.has(id) || avoided.has(keyOf(item.track.artist))) continue;
+      const artist = keyOf(item.track.artist);
+      const liking = taste.artists.get(artist) ?? 0;
+      if (known.has(id) || avoided.has(artist) || liking <= REJECTED_TASTE) continue;
+      const group: RecommendationGroup =
+        liking > 0 ? "favorite" : item.sources.has("similar-artist") || item.sources.has("similar-track") ? "proxy" : "wildcard";
       const score = scoreTrack(
         {
           track: item.track,
           sources: item.sources,
           providerWeight: item.providerWeight,
           inLocalChart: item.sources.has("country-chart"),
+          group,
+          proxySupport: group === "proxy" ? (proxySupport.get(artist) ?? 0) : 0,
         },
         taste,
         profile,
         this.#random(),
         new Date(this.#now()).getUTCFullYear(),
       );
-      scored.push({ songId: id, track: item.track, score, reasons: [...item.reasons.values()] });
+      scored.push({ songId: id, track: item.track, group, score, reasons: [...item.reasons.values()] });
     }
     scored.sort((a, b) => b.score - a.score);
 
+    // Fill each group's share first, then whatever is left over, best first.
     const perArtist = new Map<string, number>();
-    const songs: Recommendation[] = [];
-    for (const song of scored) {
+    const chosen = new Set<string>();
+    const take = (song: Recommendation): boolean => {
       const artist = keyOf(song.track.artist);
       const used = perArtist.get(artist) ?? 0;
-      if (used >= MAX_PER_ARTIST) continue;
+      if (chosen.has(song.songId) || used >= MAX_PER_ARTIST) return false;
       perArtist.set(artist, used + 1);
-      songs.push(song);
-      if (songs.length === count) break;
+      chosen.add(song.songId);
+      return true;
+    };
+    const share = quotas(count);
+    const picks: Record<RecommendationGroup, Recommendation[]> = { favorite: [], proxy: [], wildcard: [] };
+    for (const group of GROUPS) {
+      for (const song of scored) {
+        if (picks[group].length >= share[group]) break;
+        if (song.group === group && take(song)) picks[group].push(song);
+      }
     }
+    let picked = picks.favorite.length + picks.proxy.length + picks.wildcard.length;
+    for (const song of scored) {
+      if (picked >= count) break;
+      if (take(song)) {
+        picks[song.group].push(song);
+        picked++;
+      }
+    }
+    const songs = apart(interleave(picks), (song) => keyOf(song.track.artist));
 
-    await this.#store.saveSongs(userId, songs.map(({ songId, track }) => ({ songId, track })));
+    await this.#store.saveSongs(userId, songs.map(({ songId, track, group }) => ({ songId, track, group })));
     return { songs, failures };
   }
 
@@ -214,7 +291,45 @@ export class RecommendationEngine {
       const { items } = await this.#registry.queryTags(track);
       track = { ...track, tags: items.slice(0, 5) };
     }
-    await this.#store.saveRating(userId, { songId: id, track, value, ratedAt: this.#now() });
+    await this.#store.saveRating(userId, {
+      songId: id,
+      track,
+      value,
+      ratedAt: this.#now(),
+      ...(song.group !== undefined ? { group: song.group } : {}),
+    });
+  }
+
+  /**
+   * Whether the listener has rated enough suggestions that are new to them, and
+   * rated them low enough, that they should be asked what is wrong. Counts only
+   * ratings since they were last asked. The adapter does the asking.
+   */
+  async proxyFeedback(userId: UserId): Promise<ProxyFeedbackState> {
+    const profile = await this.#profile(userId);
+    const since = profile.proxyFeedback?.askedAt ?? Number.NEGATIVE_INFINITY;
+    const values = (await this.#store.listRatings(userId))
+      .filter((r) => r.group === "proxy" && r.ratedAt > since)
+      .map((r) => r.value);
+    const average = values.length === 0 ? 0 : values.reduce((sum, v) => sum + v, 0) / values.length;
+    return {
+      due: values.length >= FEEDBACK_MIN_RATINGS && average <= FEEDBACK_MAX_AVERAGE,
+      ratings: values.length,
+      average,
+    };
+  }
+
+  /**
+   * Records that the listener was asked, and what they answered. Call it with
+   * no complaint when the question is shown, so it is not asked again, and
+   * again with the complaint once they choose. Complaints change the ranking.
+   */
+  async answerProxyFeedback(userId: UserId, complaint?: ProxyComplaint): Promise<void> {
+    const profile = await this.#profile(userId);
+    const complaints = new Set(profile.proxyFeedback?.complaints ?? []);
+    if (complaint !== undefined) complaints.add(complaint);
+    const previous = profile.proxyFeedback?.askedAt ?? Number.NEGATIVE_INFINITY;
+    await this.updateProfile(userId, { proxyFeedback: { askedAt: Math.max(this.#now(), previous), complaints: [...complaints] } });
   }
 
   async deleteUser(userId: UserId): Promise<void> {
@@ -244,7 +359,7 @@ export class RecommendationEngine {
     ratings: readonly StoredRating[],
     taste: Taste,
     mood: string | undefined,
-  ): Promise<{ pool: Map<string, Pooled>; failures: ProviderFailure[] }> {
+  ): Promise<{ pool: Map<string, Pooled>; proxySupport: Map<string, number>; failures: ProviderFailure[] }> {
     const registry = this.#registry;
     const pool = new Map<string, Pooled>();
     const failures: ProviderFailure[] = [];
@@ -255,7 +370,7 @@ export class RecommendationEngine {
         const key = trackKey(track);
         let item = pool.get(key);
         if (item === undefined) {
-          item = { track, providerWeight: weight, sources: new Set(), reasons: new Map() };
+          item = { track, providerWeight: weight, proxySupport: 0, sources: new Set(), reasons: new Map() };
           pool.set(key, item);
         } else {
           item.providerWeight = Math.max(item.providerWeight, weight);
@@ -309,16 +424,27 @@ export class RecommendationEngine {
         return result.items.map((a) => ({ seed, artist: a.name }));
       }),
     );
-    const chosen = new Set(seedArtists.map(taste.artistKey));
-    // Round-robin so that every seed artist contributes.
-    for (let rank = 0; rank < MAX_SIMILAR_ARTISTS; rank++) {
-      for (const list of similar) {
-        const next = list[rank];
-        if (next === undefined || chosen.size >= seedArtists.length + MAX_SIMILAR_ARTISTS) continue;
-        if (chosen.has(taste.artistKey(next.artist))) continue;
-        chosen.add(taste.artistKey(next.artist));
-        fetch("similar-artist", { kind: "similar-artist", ...next }, top(next.artist));
-      }
+    // A similar artist is a better proxy the more of the listener's artists point to it, and the
+    // more they like those artists. Rank 0 in a seed's list counts most.
+    const proxySupport = new Map<string, number>();
+    const proxies = new Map<string, string>();
+    const known = new Set(seedArtists.map(taste.artistKey));
+    for (const list of similar) {
+      list.forEach(({ seed, artist }, rank) => {
+        const key = taste.artistKey(artist);
+        if (known.has(key)) return;
+        const pull = Math.tanh(taste.artists.get(taste.artistKey(seed)) ?? 0) / (1 + rank * 0.25);
+        proxySupport.set(key, (proxySupport.get(key) ?? 0) + pull);
+        if (!proxies.has(key)) proxies.set(key, artist);
+      });
+    }
+    const bestSeed = new Map(similar.flatMap((list) => list.map((next) => [taste.artistKey(next.artist), next] as const)).reverse());
+    const ranked = [...proxies]
+      .sort(([a], [b]) => (proxySupport.get(b) ?? 0) - (proxySupport.get(a) ?? 0))
+      .slice(0, MAX_PROXY_ARTISTS);
+    for (const [key, artist] of ranked) {
+      const seed = bestSeed.get(key)?.seed ?? seedArtists[0] ?? artist;
+      fetch("similar-artist", { kind: "similar-artist", seed, artist }, top(artist));
     }
 
     let tags = [...taste.tags]
@@ -344,6 +470,6 @@ export class RecommendationEngine {
     }
 
     await Promise.all(tasks);
-    return { pool, failures };
+    return { pool, proxySupport, failures };
   }
 }

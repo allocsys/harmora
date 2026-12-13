@@ -1,4 +1,4 @@
-import type { StoredRating, StoredSong, UserId, UserProfile, UserStore } from "@harmora/core";
+import type { RecommendationGroup, StoredRating, StoredSong, UserId, UserProfile, UserStore } from "@harmora/core";
 
 /**
  * The part of a Postgres client this store needs. A `pg` Pool or Client fits
@@ -33,11 +33,19 @@ const SCHEMA = [
      user_id text NOT NULL REFERENCES harmora_users ON DELETE CASCADE,
      PRIMARY KEY (platform, account_id)
    )`,
+  // Added later, so existing databases get them too.
+  `ALTER TABLE harmora_songs ADD COLUMN IF NOT EXISTS kind text`,
+  `ALTER TABLE harmora_ratings ADD COLUMN IF NOT EXISTS kind text`,
 ];
 
 const FOREIGN_KEY_VIOLATION = "23503";
 
 type Row = Record<string, unknown>;
+
+/** The stored group, if it is one we know; older rows have none. */
+function groupOf(kind: unknown): { group?: RecommendationGroup } {
+  return kind === "favorite" || kind === "proxy" || kind === "wildcard" ? { group: kind } : {};
+}
 
 /** Persistent `UserStore` on Postgres. Call `migrate` once before first use. */
 export class PostgresUserStore implements UserStore {
@@ -80,34 +88,34 @@ export class PostgresUserStore implements UserStore {
     const unique = [...new Map(songs.map((s) => [s.songId, s])).values()];
     await this.#forUser(
       userId,
-      `INSERT INTO harmora_songs (user_id, song_id, track)
-       SELECT $1, item->>'songId', item->'track' FROM jsonb_array_elements($2::jsonb) AS item
-       ON CONFLICT (user_id, song_id) DO UPDATE SET track = EXCLUDED.track`,
+      `INSERT INTO harmora_songs (user_id, song_id, track, kind)
+       SELECT $1, item->>'songId', item->'track', item->>'group' FROM jsonb_array_elements($2::jsonb) AS item
+       ON CONFLICT (user_id, song_id) DO UPDATE SET track = EXCLUDED.track, kind = EXCLUDED.kind`,
       [userId, JSON.stringify(unique)],
     );
   }
 
   async getSong(userId: UserId, songId: string): Promise<StoredSong | undefined> {
-    const [row] = await this.#rows(`SELECT track FROM harmora_songs WHERE user_id = $1 AND song_id = $2`, [
+    const [row] = await this.#rows(`SELECT track, kind FROM harmora_songs WHERE user_id = $1 AND song_id = $2`, [
       userId,
       songId,
     ]);
-    return row && { songId, track: row.track as StoredSong["track"] };
+    return row && { songId, track: row.track as StoredSong["track"], ...groupOf(row.kind) };
   }
 
   async saveRating(userId: UserId, rating: StoredRating): Promise<void> {
     await this.#forUser(
       userId,
-      `INSERT INTO harmora_ratings (user_id, song_id, track, value, rated_at) VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO harmora_ratings (user_id, song_id, track, value, rated_at, kind) VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (user_id, song_id)
-       DO UPDATE SET track = EXCLUDED.track, value = EXCLUDED.value, rated_at = EXCLUDED.rated_at`,
-      [userId, rating.songId, JSON.stringify(rating.track), rating.value, rating.ratedAt],
+       DO UPDATE SET track = EXCLUDED.track, value = EXCLUDED.value, rated_at = EXCLUDED.rated_at, kind = EXCLUDED.kind`,
+      [userId, rating.songId, JSON.stringify(rating.track), rating.value, rating.ratedAt, rating.group ?? null],
     );
   }
 
   async listRatings(userId: UserId): Promise<readonly StoredRating[]> {
     const rows = await this.#rows(
-      `SELECT song_id, track, value, rated_at FROM harmora_ratings WHERE user_id = $1 ORDER BY rated_at, song_id`,
+      `SELECT song_id, track, value, rated_at, kind FROM harmora_ratings WHERE user_id = $1 ORDER BY rated_at, song_id`,
       [userId],
     );
     return rows.map((row) => ({
@@ -116,6 +124,7 @@ export class PostgresUserStore implements UserStore {
       value: Number(row.value) as StoredRating["value"],
       // Drivers return bigint as a string to avoid losing precision.
       ratedAt: Number(row.rated_at),
+      ...groupOf(row.kind),
     }));
   }
 

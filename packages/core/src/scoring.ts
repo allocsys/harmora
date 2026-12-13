@@ -1,7 +1,7 @@
 import { plainArtistKey } from "./aliases.ts";
 import type { ArtistKey } from "./aliases.ts";
 import { normalizeText } from "./normalize.ts";
-import type { Track } from "./types.ts";
+import type { RecommendationGroup, Track } from "./types.ts";
 import type { StoredRating, UserProfile } from "./user.ts";
 
 /** How strongly each listener signal and candidate source counts. */
@@ -15,6 +15,8 @@ export const WEIGHTS = {
     "country-chart": 0.4,
   },
   extraProvider: 0.1,
+  /** How many of the listener's artists point to this similar artist. */
+  proxySupport: 0.5,
   artist: 1,
   tag: 0.6,
   country: 0.3,
@@ -72,6 +74,9 @@ export interface ScoreInput {
   /** Highest summed provider weight seen for this track. */
   readonly providerWeight: number;
   readonly inLocalChart: boolean;
+  readonly group: RecommendationGroup;
+  /** Summed pull of the listener's liked artists towards this artist (proxies only). */
+  readonly proxySupport: number;
 }
 
 export function scoreTrack(
@@ -82,9 +87,13 @@ export function scoreTrack(
   currentYear: number,
 ): number {
   const { track } = input;
+  // What the listener said was wrong with new suggestions makes those signals count more for them.
+  const complaints = new Set(input.group === "proxy" ? (profile.proxyFeedback?.complaints ?? []) : []);
+  const boost = (complaint: string) => (complaints.has(complaint as never) ? 3 : 1);
   let score = 0;
   for (const source of input.sources) score += WEIGHTS.source[source];
   score += WEIGHTS.extraProvider * Math.min(Math.max(input.providerWeight - 1, 0), 2);
+  score += WEIGHTS.proxySupport * (complaints.has("too-different") ? 2 : 1) * Math.tanh(input.proxySupport);
 
   // tanh keeps one heavily rated artist or tag from drowning everything else.
   score += WEIGHTS.artist * Math.tanh(taste.artists.get(taste.artistKey(track.artist)) ?? 0);
@@ -99,11 +108,13 @@ export function scoreTrack(
   // Persian is often untagged, so the script of the text is a useful hint.
   const persianText = profile.languages.includes("fa") && PERSO_ARABIC.test(`${track.artist} ${track.title}`);
   if (persianText || (track.language !== undefined && profile.languages.includes(track.language))) {
-    score += WEIGHTS.language;
+    score += WEIGHTS.language * boost("wrong-language");
+  } else if (complaints.has("wrong-language") && track.language !== undefined) {
+    score -= WEIGHTS.language;
   }
   if (profile.age !== undefined && track.year !== undefined) {
     const ageAtRelease = profile.age - (currentYear - track.year);
-    if (ageAtRelease >= FORMATIVE_AGES.from && ageAtRelease <= FORMATIVE_AGES.to) score += WEIGHTS.era;
+    if (ageAtRelease >= FORMATIVE_AGES.from && ageAtRelease <= FORMATIVE_AGES.to) score += WEIGHTS.era * boost("wrong-era");
   }
   return score + WEIGHTS.exploration * random;
 }

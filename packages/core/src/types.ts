@@ -53,3 +53,10 @@ export interface ArtistInfo {
   readonly language?: string;
   readonly externalIds: Readonly<Record<string, string>>;
 }
+
+/**
+ * How a suggestion relates to the listener's taste: `favorite` is by an artist
+ * they like, `proxy` is by a similar artist they may not know yet, and
+ * `wildcard` comes from a tag, mood or chart.
+ */
+export type RecommendationGroup = "favorite" | "proxy" | "wildcard";
