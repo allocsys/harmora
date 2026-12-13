@@ -359,6 +359,22 @@ test("strict language hides songs known to be in other languages", async () => {
   assert.deepEqual(await titles(["fa"], false), ["Plain", "Sarki", "Song", "پیچک"]);
 });
 
+test("strict language goes by the writing system when a song states no language", async () => {
+  const provider: Provider = {
+    id: "scripts",
+    tracksByTag: async () => [t("Plain Act", "Plain"), t("فیروز", "نسم"), t("아이유", "밤편지"), t("米津玄師", "パプリカ"), t("Кино", "Звезда")],
+  };
+  const { engine } = setup(provider);
+  const titles = async (languages: string[]) => {
+    const { userId } = await engine.createProfile({ languages, strictLanguage: true });
+    return (await engine.recommend(userId, { count: 10, mood: "pop" })).songs.map((s) => s.track.title).sort();
+  };
+  assert.deepEqual(await titles(["ar"]), ["Plain", "نسم"]);
+  assert.deepEqual(await titles(["ko"]), ["Plain", "밤편지"]);
+  assert.deepEqual(await titles(["ja"]), ["Plain", "パプリカ"]);
+  assert.deepEqual(await titles(["en"]), ["Plain"]);
+});
+
 test("songs from the chosen decades rank higher", async () => {
   const provider: Provider = {
     id: "years",
