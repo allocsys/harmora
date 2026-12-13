@@ -233,3 +233,51 @@ test("a call that would queue behind too many others fails at once, and the line
   await search("g");
   assert.equal(calls.length, 4);
 });
+
+test("a request that waited too long for its turn is dropped without being sent", async () => {
+  const { provider, calls } = make({ artists: [] }, { options: { maxWaitMs: 1500 } });
+  const search = (name: string) => need(provider.searchArtists).call(provider, name, 3);
+  const results = await Promise.allSettled(["a", "b", "c", "d"].map(search));
+  // "a" goes at once and "b" after one interval; "c" and "d" waited past the limit.
+  assert.equal(calls.length, 2);
+  const dropped = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+  assert.equal(dropped.length, 2);
+  assert.ok(dropped.every((r) => r.reason instanceof MusicBrainzError && r.reason.status === 408));
+});
+
+test("dropped requests give their turn back, so the next one isn't delayed for them", async () => {
+  const { provider, calls, clock } = make({ artists: [] }, { options: { maxWaitMs: 1500 } });
+  const search = (name: string) => need(provider.searchArtists).call(provider, name, 3);
+  await Promise.allSettled(["a", "b", "c", "d"].map(search));
+  const after = clock.time;
+  await search("e");
+  // The slots of "c" and "d" were returned: only the spacing after "b" applies.
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2]?.at, after);
+  assert.equal(calls[2]!.at - calls[1]!.at, 1100);
+});
+
+test("artist lookups that waited too long are dropped and cost no request", async () => {
+  const { provider, calls } = make({ artists: [googoosh] }, { options: { maxWaitMs: 500 } });
+  // Something else holds the turn, so the lookups wait a whole interval.
+  const first = need(provider.searchArtists).call(provider, "x", 3);
+  const lookups = await Promise.allSettled([
+    need(provider.artistInfo).call(provider, "Googoosh"),
+    need(provider.artistInfo).call(provider, "Kian"),
+  ]);
+  await first;
+  assert.equal(calls.length, 1);
+  assert.ok(lookups.every((r) => r.status === "rejected" && r.reason instanceof MusicBrainzError && r.reason.status === 408));
+  // The queue is not stuck: a lookup made now is answered.
+  const info = await need(provider.artistInfo).call(provider, "Googoosh");
+  assert.equal(info?.name, "Googoosh");
+  assert.equal(calls.length, 2);
+});
+
+test("lookups that are still fresh when their turn comes are sent together as before", async () => {
+  const { provider, calls } = make({ artists: [googoosh] }, { options: { maxWaitMs: 5000 } });
+  const first = need(provider.searchArtists).call(provider, "x", 3);
+  const [info] = await Promise.all([need(provider.artistInfo).call(provider, "Googoosh"), first]);
+  assert.equal(info?.name, "Googoosh");
+  assert.equal(calls.length, 2);
+});

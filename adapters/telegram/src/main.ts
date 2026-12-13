@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { ProviderRegistry, RecommendationEngine, withCache, withStoredArtistInfo } from "@harmora/core";
 import type { ArtistInfoStore, Provider, UserStore } from "@harmora/core";
-import { createDeezerProvider, createMusicBrainzProvider } from "@harmora/providers";
+import { createDeezerProvider, createDeezerQuota, createMusicBrainzProvider, quotaFetch } from "@harmora/providers";
 import { InMemoryUserStore, PostgresArtistInfoStore, PostgresUserStore } from "@harmora/storage";
 import pg from "pg";
 import { createTelegramApi } from "./api.ts";
@@ -43,7 +43,9 @@ if (databaseUrl) {
 }
 
 const registry = new ProviderRegistry();
-registry.register(withCache(createDeezerProvider()), { weight: 2 });
+// One allowance for everything that calls Deezer, so links pasted into the chat count against it too.
+const deezerQuota = createDeezerQuota();
+registry.register(withCache(createDeezerProvider({ quota: deezerQuota })), { weight: 2 });
 const userAgent = env("MUSICBRAINZ_USER_AGENT") ?? "Harmora/0.1 (https://github.com/allocsys/harmora)";
 // No tag search: it queues behind MusicBrainz's one request a second and holds up suggestions.
 const { tracksByTag: _unused, ...musicBrainz }: Provider = createMusicBrainzProvider({ userAgent });
@@ -51,7 +53,12 @@ const stored = artistInfo ? withStoredArtistInfo(musicBrainz, artistInfo) : musi
 registry.register(withCache(stored, { ttlByCapability: { artistInfo: 24 * 60 * 60 * 1000 } }));
 
 const api = createTelegramApi(token, env("TELEGRAM_API_URL"));
-const dispatch = createBot({ api, engine: new RecommendationEngine({ registry, store }), store });
+const dispatch = createBot({
+  api,
+  engine: new RecommendationEngine({ registry, store }),
+  store,
+  fetch: quotaFetch(globalThis.fetch, deezerQuota, "deezer.com"),
+});
 
 const secret = publicUrl
   ? (env("WEBHOOK_SECRET") ?? createHash("sha256").update(`webhook:${token}`).digest("hex"))
