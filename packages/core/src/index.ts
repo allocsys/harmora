@@ -23,6 +23,7 @@ export type {
   RecommendResult,
 } from "./engine.ts";
 export type {
+  Adventure,
   ProfileInput,
   ProxyAnswer,
   ProxyComplaint,
