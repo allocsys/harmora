@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { resolveArtistKeys } from "./aliases.ts";
+import { activeAnswers, sharedTrait } from "./feedback.ts";
 import { normalizeText, trackKey } from "./normalize.ts";
 import type { ProviderFailure, ProviderRegistry, TrackQueryResult } from "./provider.ts";
 import { buildTaste, regionsOf, scoreTrack } from "./scoring.ts";
 import type { SourceKind, Taste } from "./scoring.ts";
 import type { RatingValue, RecommendationGroup, Track, TrackRef, UserId } from "./types.ts";
-import type { ProfileInput, ProxyComplaint, StoredRating, UserProfile, UserStore } from "./user.ts";
+import type { ProfileInput, ProxyAnswer, ProxyComplaint, ProxyTrait, StoredRating, UserProfile, UserStore } from "./user.ts";
 
 const PER_SOURCE_LIMIT = 30;
 const MAX_SEED_TRACKS = 5;
@@ -30,6 +31,10 @@ const REJECTED_TASTE = -1;
 /** Proxy ratings needed, and the average at or below which the listener is asked what is wrong. */
 const FEEDBACK_MIN_RATINGS = 6;
 const FEEDBACK_MAX_AVERAGE = 2.5;
+/** Only the latest ratings are searched for a pattern. */
+const FEEDBACK_WINDOW = 12;
+const MAX_GOOD_EXAMPLES = 20;
+const MAX_ANSWERS = 20;
 const DEFAULT_MAX_ALIAS_LOOKUPS = 12;
 const DEFAULT_ALIAS_TIMEOUT_MS = 800;
 
@@ -78,6 +83,8 @@ export interface ProxyFeedbackState {
   /** Proxy songs rated since the listener was last asked. */
   readonly ratings: number;
   readonly average: number;
+  /** What the low-rated songs have in common; set exactly when `due`. */
+  readonly trait?: ProxyTrait;
 }
 
 export interface LikedSong {
@@ -251,6 +258,14 @@ export class RecommendationEngine {
     const avoided = new Set(profile.avoidArtists.map(keyOf));
     const known = new Set([...ratings.map((r) => r.songId), ...profile.favoriteTracks.map(songId)]);
 
+    const feedback = activeAnswers(profile.proxyFeedback?.answers ?? [], ratings);
+    // Deezer songs often lack country and tags, so ask about the artists when an answer needs them.
+    if ([...feedback.dislikes.keys()].some((id) => !id.startsWith("script:"))) {
+      const items = [...pool.values()].filter((i) => i.sources.has("similar-artist") || i.sources.has("similar-track"));
+      const enriched = await this.#withArtistInfo(items.map((i) => i.track));
+      items.forEach((item, i) => (item.track = enriched[i]!));
+    }
+
     const scored: Recommendation[] = [];
     for (const item of pool.values()) {
       const id = songId(item.track);
@@ -272,6 +287,7 @@ export class RecommendationEngine {
         profile,
         this.#random(),
         new Date(this.#now()).getUTCFullYear(),
+        feedback,
       );
       scored.push({ songId: id, track: item.track, group, score, reasons: [...item.reasons.values()] });
     }
@@ -333,39 +349,89 @@ export class RecommendationEngine {
   }
 
   /**
-   * Whether the listener has rated enough suggestions that are new to them, and
-   * rated them low enough, that they should be asked what is wrong. Counts only
-   * ratings since they were last asked. The adapter does the asking.
+   * Whether the listener should be asked about something. That takes enough
+   * low ratings of songs that are new to them since they were last asked, and
+   * a trait those songs share that the ones they like mostly don't. Ratings
+   * without such a pattern already lower their own artist and tags.
    */
   async proxyFeedback(userId: UserId): Promise<ProxyFeedbackState> {
     const profile = await this.#profile(userId);
     const since = profile.proxyFeedback?.askedAt ?? Number.NEGATIVE_INFINITY;
-    const values = (await this.#store.listRatings(userId, { group: "proxy", after: since }))
-      .map((r) => r.value);
-    const average = values.length === 0 ? 0 : values.reduce((sum, v) => sum + v, 0) / values.length;
-    return {
-      due: values.length >= FEEDBACK_MIN_RATINGS && average <= FEEDBACK_MAX_AVERAGE,
-      ratings: values.length,
-      average,
-    };
+    const recent = [...(await this.#store.listRatings(userId, { group: "proxy", after: since }))]
+      .sort((a, b) => b.ratedAt - a.ratedAt)
+      .slice(0, FEEDBACK_WINDOW);
+    const average = recent.length === 0 ? 0 : recent.reduce((sum, r) => sum + r.value, 0) / recent.length;
+    const state = { due: false, ratings: recent.length, average };
+    if (recent.length < FEEDBACK_MIN_RATINGS || average > FEEDBACK_MAX_AVERAGE) return state;
+
+    const ratings = await this.#store.listRatings(userId);
+    const liked: Track[] = [
+      ...ratings.filter((r) => r.value >= 4).sort((a, b) => b.ratedAt - a.ratedAt).map((r) => r.track),
+      ...profile.favoriteTracks.map((t) => ({ ...t, tags: [], externalIds: {} })),
+      ...profile.favoriteArtists.map((artist) => ({ artist, title: "", tags: [], externalIds: {} })),
+    ].slice(0, MAX_GOOD_EXAMPLES);
+    const lows = recent.filter((r) => r.value <= 2).map((r) => r.track);
+    const enriched = await this.#withArtistInfo([...lows, ...liked]);
+    const skip = new Set(activeAnswers(profile.proxyFeedback?.answers ?? [], ratings).answered);
+    // A genre they picked themselves is not something to talk them out of.
+    for (const genre of profile.genres ?? []) skip.add(`tag:${normalizeText(genre)}`);
+    const trait = sharedTrait(enriched.slice(0, lows.length), enriched.slice(lows.length), skip);
+    return trait === undefined ? state : { ...state, due: true, trait };
   }
 
-  /**
-   * Records that the listener was asked, and what they answered. Call it with
-   * no complaint when the question is shown, so it is not asked again, and
-   * again with the complaint once they choose. Complaints change the ranking.
-   */
-  async answerProxyFeedback(userId: UserId, complaint?: ProxyComplaint, note?: string): Promise<void> {
-    const profile = await this.#profile(userId);
-    const complaints = new Set(profile.proxyFeedback?.complaints ?? []);
-    if (complaint !== undefined) complaints.add(complaint);
-    const words = note?.trim().slice(0, MAX_NOTE_LENGTH) || undefined;
-    for (const [meant, pattern] of NOTE_PATTERNS) if (words !== undefined && pattern.test(words)) complaints.add(meant);
-    const kept = words ?? profile.proxyFeedback?.note;
-    const previous = profile.proxyFeedback?.askedAt ?? Number.NEGATIVE_INFINITY;
+  /** Records that the question about `trait` was shown, so it is not asked again. */
+  async askedProxyQuestion(userId: UserId, trait: ProxyTrait): Promise<void> {
+    await this.#saveFeedback(userId, { pending: trait });
+  }
+
+  /** The listener's yes or no to the question last shown. Does nothing if none is waiting. */
+  async answerProxyFeedback(userId: UserId, agreed: boolean): Promise<void> {
+    const trait = (await this.#profile(userId)).proxyFeedback?.pending;
+    if (trait !== undefined) await this.#saveFeedback(userId, { answers: [{ trait, agreed, at: this.#now() }] });
+  }
+
+  /** The listener's answer in their own words. Phrases it recognizes change the ranking for a while. */
+  async noteProxyFeedback(userId: UserId, note: string): Promise<void> {
+    const words = note.trim().slice(0, MAX_NOTE_LENGTH);
+    if (words === "") return;
+    const at = this.#now();
+    const answers = NOTE_PATTERNS.filter(([, p]) => p.test(words)).map(([complaint]) => ({ complaint, at }));
+    await this.#saveFeedback(userId, { answers, note: words });
+  }
+
+  /** Each call ends the waiting question unless it sets a new one. */
+  async #saveFeedback(
+    userId: UserId,
+    change: { readonly pending?: ProxyTrait; readonly answers?: readonly ProxyAnswer[]; readonly note?: string },
+  ): Promise<void> {
+    const old = (await this.#profile(userId)).proxyFeedback;
+    const answers = [...(old?.answers ?? []), ...(change.answers ?? [])].slice(-MAX_ANSWERS);
+    const note = change.note ?? old?.note;
     await this.updateProfile(userId, {
-      proxyFeedback: { askedAt: Math.max(this.#now(), previous), complaints: [...complaints], ...(kept !== undefined ? { note: kept } : {}) },
+      proxyFeedback: {
+        askedAt: Math.max(this.#now(), old?.askedAt ?? Number.NEGATIVE_INFINITY),
+        answers,
+        ...(change.pending !== undefined ? { pending: change.pending } : {}),
+        ...(note !== undefined ? { note } : {}),
+      },
     });
+  }
+
+  /** Fills in missing country and tags from what is known about each artist. Slow sources are skipped. */
+  async #withArtistInfo(tracks: readonly Track[]): Promise<Track[]> {
+    const lookups = new Map<string, ReturnType<ProviderRegistry["queryArtistInfo"]>>();
+    return Promise.all(
+      tracks.map(async (track) => {
+        const key = normalizeText(track.artist);
+        let lookup = lookups.get(key);
+        if (lookup === undefined) lookups.set(key, (lookup = this.#registry.queryArtistInfo(track.artist)));
+        const info = (await within(lookup, this.#aliasTimeoutMs))?.info;
+        if (info === undefined) return track;
+        const country = track.country ?? info.country;
+        const tags = track.tags.length > 0 ? track.tags : info.tags.slice(0, 5);
+        return { ...track, tags, ...(country !== undefined ? { country } : {}) };
+      }),
+    );
   }
 
   /** Songs the listener likes: the ones they named, then those rated 4 or 5, newest first. */

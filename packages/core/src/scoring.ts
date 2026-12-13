@@ -1,8 +1,10 @@
+import { traitId, traitsOf } from "./feedback.ts";
+import type { ActiveAnswers } from "./feedback.ts";
 import { plainArtistKey } from "./aliases.ts";
 import type { ArtistKey } from "./aliases.ts";
 import { normalizeText } from "./normalize.ts";
 import type { RecommendationGroup, Track } from "./types.ts";
-import type { ProfileInput, StoredRating, UserProfile } from "./user.ts";
+import type { ProfileInput, ProxyComplaint, StoredRating, UserProfile } from "./user.ts";
 
 /** How strongly each listener signal and candidate source counts. */
 export const WEIGHTS = {
@@ -23,6 +25,8 @@ export const WEIGHTS = {
   language: 0.3,
   era: 0.2,
   exploration: 0.1,
+  /** Taken off a proxy that has a trait the listener said they want less of. */
+  disliked: 1,
 } as const;
 
 /** Music heard between these ages tends to stay the most familiar. */
@@ -91,15 +95,17 @@ export function scoreTrack(
   profile: UserProfile,
   random: number,
   currentYear: number,
+  feedback?: ActiveAnswers,
 ): number {
   const { track } = input;
   // What the listener said was wrong with new suggestions makes those signals count more for them.
-  const complaints = new Set(input.group === "proxy" ? (profile.proxyFeedback?.complaints ?? []) : []);
-  const boost = (complaint: string) => (complaints.has(complaint as never) ? 3 : 1);
+  const answers = input.group === "proxy" ? feedback : undefined;
+  const complaint = (name: ProxyComplaint) => answers?.complaints.get(name) ?? 0;
+  const boost = (name: ProxyComplaint) => 1 + 2 * complaint(name);
   let score = 0;
   for (const source of input.sources) score += WEIGHTS.source[source];
   score += WEIGHTS.extraProvider * Math.min(Math.max(input.providerWeight - 1, 0), 2);
-  score += WEIGHTS.proxySupport * (complaints.has("too-different") ? 2 : 1) * Math.tanh(input.proxySupport);
+  score += WEIGHTS.proxySupport * (1 + complaint("too-different")) * Math.tanh(input.proxySupport);
 
   // tanh keeps one heavily rated artist or tag from drowning everything else.
   score += WEIGHTS.artist * Math.tanh(taste.artists.get(taste.artistKey(track.artist)) ?? 0);
@@ -115,12 +121,16 @@ export function scoreTrack(
   const persianText = profile.languages.includes("fa") && PERSO_ARABIC.test(`${track.artist} ${track.title}`);
   if (persianText || (track.language !== undefined && profile.languages.includes(track.language))) {
     score += WEIGHTS.language * boost("wrong-language");
-  } else if (complaints.has("wrong-language") && track.language !== undefined) {
-    score -= WEIGHTS.language;
+  } else if (track.language !== undefined) {
+    score -= WEIGHTS.language * complaint("wrong-language");
   }
   if (profile.age !== undefined && track.year !== undefined) {
     const ageAtRelease = profile.age - (currentYear - track.year);
     if (ageAtRelease >= FORMATIVE_AGES.from && ageAtRelease <= FORMATIVE_AGES.to) score += WEIGHTS.era * boost("wrong-era");
+  }
+  if (answers !== undefined) {
+    const disliked = Math.max(0, ...traitsOf(track).map((t) => answers.dislikes.get(traitId(t)) ?? 0));
+    score -= WEIGHTS.disliked * disliked;
   }
   return score + WEIGHTS.exploration * random;
 }

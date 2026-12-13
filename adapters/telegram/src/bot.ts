@@ -1,8 +1,8 @@
 import { UnknownSongError, normalizeText } from "@harmora/core";
-import type { ProxyComplaint, Recommendation, RecommendationEngine, UserProfile, UserStore, RatingValue } from "@harmora/core";
+import type { ProxyTrait, Recommendation, RecommendationEngine, UserProfile, UserStore, RatingValue } from "@harmora/core";
 import type { Button, CallbackQuery, Message, TelegramApi, TelegramUser, Update } from "./api.ts";
 import { createMenu, menuButton } from "./menu.ts";
-import { COMPLAINTS, TEXT, describeReason } from "./text.ts";
+import { TEXT, askAbout, describeReason } from "./text.ts";
 import type { Lang } from "./text.ts";
 
 const PLATFORM = "telegram";
@@ -48,7 +48,7 @@ interface Deck {
   readonly lang: Lang;
   index: number;
   /** Whether the card is also asking what is wrong with the new artists. */
-  asking?: boolean;
+  asking?: ProxyTrait | undefined;
 }
 
 const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -70,7 +70,7 @@ function card(deck: Deck) {
       : { text: t.more, callback_data: "go" },
   );
   const complaints: Button[][] = deck.asking
-    ? Object.entries(COMPLAINTS).map(([id, label]) => [{ text: label[lang], callback_data: `c:${id}` }])
+    ? (["yes", "no", "other"] as const).map((id) => [{ text: t[id], callback_data: `c:${id}` }])
     : [];
   return {
     photo: track.artworkUrl ?? PLACEHOLDER_COVER,
@@ -78,7 +78,7 @@ function card(deck: Deck) {
       `<b>${escapeHtml(track.title)}</b>\n${escapeHtml(track.artist)}\n\n` +
       (reason ? `<i>${escapeHtml(describeReason(reason, lang))}</i>\n` : "") +
       `${index + 1} / ${songs.length}` +
-      (deck.asking ? `\n\n${escapeHtml(t.askProxy)}` : ""),
+      (deck.asking ? `\n\n${escapeHtml(askAbout(deck.asking, lang))}` : ""),
     parse_mode: "HTML",
     reply_markup: {
       inline_keyboard: [
@@ -257,7 +257,7 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
       if (awaitingNote.delete(user.id)) {
         const profile = await findProfile(user);
         if (profile) {
-          await engine.answerProxyFeedback(profile.userId, "other", text);
+          await engine.noteProxyFeedback(profile.userId, text);
           await send(chatId, t.noteSaved);
           return;
         }
@@ -318,7 +318,7 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
       const index = Number(page?.[1]);
       if (deck && page && index < deck.songs.length) {
         deck.index = index;
-        deck.asking = false;
+        deck.asking = undefined;
         return showCard(chatId, messageId, deck);
       }
       return suggest(chatId, query.from, release, "", query.message?.photo ? messageId : undefined);
@@ -331,19 +331,19 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
       return;
     }
 
-    const complaint = /^c:([a-z-]+)$/.exec(data)?.[1];
-    if (complaint !== undefined && Object.hasOwn(COMPLAINTS, complaint)) {
+    const reply = /^c:(yes|no|other)$/.exec(data)?.[1];
+    if (reply !== undefined) {
       const profile = await findProfile(query.from);
       if (!profile) return void (await answer());
-      await engine.answerProxyFeedback(profile.userId, complaint as ProxyComplaint);
+      if (reply !== "other") await engine.answerProxyFeedback(profile.userId, reply === "yes");
       await answer(t.complaintSaved);
-      if (complaint === "other" && chatId !== undefined) {
+      if (reply === "other" && chatId !== undefined) {
         menu.forget(query.from);
         awaitingNote.add(query.from.id);
         await send(chatId, t.askNote);
       } else awaitingNote.delete(query.from.id);
       if (chatId === undefined || messageId === undefined || !deck) return;
-      deck.asking = false;
+      deck.asking = undefined;
       return showCard(chatId, messageId, deck);
     }
 
@@ -364,11 +364,11 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
     // Rating a song moves on to the next one.
     if (deck.songs[deck.index]?.songId === match[1] && deck.index < deck.songs.length - 1) deck.index++;
     // The engine says when new artists keep getting low ratings; the question goes on the card.
-    const due = (await engine.proxyFeedback(userId)).due;
-    deck.asking = due;
+    const { trait } = await engine.proxyFeedback(userId);
+    deck.asking = trait;
     await showCard(chatId, messageId, deck);
     // Recorded only after the question was shown, so a failed edit asks again later.
-    if (due) await engine.answerProxyFeedback(userId);
+    if (trait) await engine.askedProxyQuestion(userId, trait);
   }
 
   async function handle(update: Update, release: () => void): Promise<void> {
