@@ -27,6 +27,8 @@ export interface Track extends TrackRef {
   readonly language?: string;
   /** Year of first release, when known. */
   readonly year?: number;
+  /** Title of the release the song is on, when known. */
+  readonly album?: string;
   /** Cover image of the release, when known. */
   readonly artworkUrl?: string;
   /** Short audio preview (e.g. Deezer's 30 seconds), when the provider has one. */

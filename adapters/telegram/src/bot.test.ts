@@ -89,6 +89,33 @@ test("onboards, saves favorites, suggests songs and records a rating", async () 
   assert.match(texts().at(-1)!, /no longer know/);
 });
 
+test("a card names the album, unless it is just the song's own title", async () => {
+  for (const [album, shown] of [["Best Of", true], ["Googoosh hit", false]] as const) {
+    const captions: string[] = [];
+    const registry = new ProviderRegistry();
+    registry.register({
+      ...provider,
+      artistTopTracks: async (artist) => [{ title: `${artist} hit`, artist, album, tags: [], externalIds: {} }],
+      similarArtists: async () => [],
+    });
+    const store = new InMemoryUserStore();
+    const dispatch = createBot({
+      api: async (method, params = {}) => {
+        if (method === "sendPhoto") captions.push(String(params.caption));
+        return { message_id: 100 };
+      },
+      engine: new RecommendationEngine({ registry, store, random: () => 0 }),
+      store,
+      log: () => {},
+    });
+    const from = { id: 7 };
+    const chat = { id: 7, type: "private" };
+    await dispatch({ update_id: 1, message: { message_id: 1, from, chat, text: "Googoosh" } });
+    await dispatch({ update_id: 2, message: { message_id: 2, from, chat, text: "/suggest" } });
+    assert.equal(captions[0]!.includes("💿"), shown);
+  }
+});
+
 test("a cover Telegram cannot load is replaced by the placeholder", async () => {
   const covered: Provider = {
     ...provider,

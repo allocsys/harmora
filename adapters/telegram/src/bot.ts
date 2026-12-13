@@ -212,7 +212,11 @@ function card(deck: Deck) {
       ? escapeHtml(asked.text)
       : (hidden
         ? `<b>${t.mystery}</b>\n${t.blindHint}\n\n`
-        : `<b>${escapeHtml(track.title)}</b>\n${escapeHtml(track.artist)}\n\n` +
+        : `<b>${escapeHtml(track.title)}</b>\n${escapeHtml(track.artist)}\n` +
+          // A single is named after its song, which would only repeat the title.
+          (track.album && normalizeText(track.album) !== normalizeText(track.title)
+            ? `💿 ${escapeHtml(track.album)}\n\n`
+            : "\n") +
           (reason ? `<i>${escapeHtml(describeReason(reason, lang))}</i>\n` : "")) +
       `${index + 1} / ${songs.length}` +
       (deck.calibrating ? `\n${t.calibrateHint}` : "") +
