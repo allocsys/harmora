@@ -367,8 +367,8 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf }: MenuOp
         return artists(lang, await engine.updateProfile(profile.userId, { favoriteArtists }));
       }
       case "gx": {
-        const genres_ = (profile.genres ?? []).filter((tag) => idOf(tag) !== value);
-        return genres(lang, await engine.updateProfile(profile.userId, { genres: genres_ }));
+        const remaining = (profile.genres ?? []).filter((tag) => idOf(tag) !== value);
+        return genres(lang, await engine.updateProfile(profile.userId, { genres: remaining }));
       }
       case "i":
         return learnedHome(lang);
