@@ -126,16 +126,24 @@ test("low ratings on new artists ask once what is wrong and keep the answer", as
     track: { title: `t${n}`, artist: `a${n}`, tags: ["pop"], externalIds: {} },
     group: "proxy" as const,
   }));
+  await say("/suggest");
   await store.saveSongs(userId, songs);
-  const asked = () => sent.filter((s) => /What's wrong/.test(String(s.params.text)));
+  sent.length = 0;
+  const caption = () => String(sent.filter((s) => s.method === "editMessageMedia").at(-1)?.params.media.caption);
   for (const { songId } of songs.slice(0, 5)) await press(`r:${songId}:1`);
-  assert.equal(asked().length, 0);
+  assert.doesNotMatch(caption(), /What's wrong/);
   await press("r:p6:1");
-  await press("r:p7:1");
-  assert.equal(asked().length, 1);
-  const data = asked()[0]!.params.reply_markup.inline_keyboard.map((row: any) => row[0].callback_data);
+  // The question is part of the card, under its usual buttons, not a new message.
+  assert.match(caption(), /What's wrong/);
+  const data = sent.at(-1)!.params.reply_markup.inline_keyboard.map((row: any) => row[0].callback_data);
   assert.ok(data.includes("c:wrong-era"));
+  assert.ok(data.length > 5);
   await press("c:wrong-era");
+  assert.doesNotMatch(caption(), /What's wrong/);
+  assert.equal(sent.at(-1)!.params.reply_markup.inline_keyboard.length, 3);
+  await press("r:p7:1");
+  assert.doesNotMatch(caption(), /What's wrong/);
+  assert.ok(!sent.some((s) => s.method === "sendMessage"));
   assert.deepEqual((await profile())?.proxyFeedback?.complaints, ["wrong-era"]);
 });
 
