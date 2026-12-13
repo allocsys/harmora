@@ -613,3 +613,40 @@ test("song links: Spotify takes the artist from the page, YouTube drops '- Topic
   await send(2);
   assert.equal((await store.getProfile(userId))!.favoriteTracks.length, 61);
 });
+
+test("this or that: a knockout rates only what was picked and crowns a champion", async () => {
+  const registry = new ProviderRegistry();
+  registry.register({
+    id: "tags",
+    tracksByTag: async (tag) => [1, 2].map((n) => ({ title: `${tag} ${n}`, artist: `${tag} act ${n}`, tags: [tag], externalIds: {} })),
+  });
+  const sent: Record<string, any>[] = [];
+  const store = new InMemoryUserStore();
+  const dispatch = createBot({
+    api: async (method, params = {}) => {
+      sent.push({ method, ...params });
+      return { message_id: 100 };
+    },
+    engine: new RecommendationEngine({ registry, store, random: () => 0 }),
+    store,
+    log: () => {},
+  });
+  const from = { id: 7 };
+  const chat = { id: 7, type: "private" };
+  await dispatch({ update_id: 1, message: { message_id: 1, from, chat, text: "/battle" } });
+  const rows = () => sent.filter((s) => s.method === "editMessageText").at(-1)!.reply_markup.inline_keyboard;
+  const press = (data: string) =>
+    dispatch({ update_id: 2, callback_query: { id: "cb", from, data, message: { message_id: 100, chat } } });
+  assert.match(sent.at(-1)!.text, /1 \/ 7/);
+  const first = rows()[1][0].callback_data;
+  await press(first);
+  // A second tap on a decided match changes nothing.
+  await press(first);
+  await press(rows()[2][0].callback_data);
+  for (let i = 0; i < 5; i++) await press(rows()[1][1].callback_data);
+  assert.match(sent.filter((s) => s.method === "editMessageText").at(-1)!.text, /champion/);
+  const userId = (await store.findUserByAccount("telegram", "7"))!;
+  const ratings = await store.listRatings(userId);
+  assert.equal(ratings.filter((r) => r.value === 5).length, 1);
+  assert.ok(ratings.every((r) => r.value >= 4 && r.group === undefined));
+});
