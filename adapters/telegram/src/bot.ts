@@ -150,28 +150,55 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
     await engine.answerProxyFeedback(userId);
   }
 
-  async function suggest(chatId: number, user: TelegramUser, mood: string): Promise<void> {
+  /** With `cardId`, the new batch takes over that card instead of arriving as a new message. */
+  async function suggest(chatId: number, user: TelegramUser, mood: string, cardId?: number): Promise<void> {
     const lang = langOf(user);
     const profile = await findProfile(user);
     if (!profile || (profile.favoriteArtists.length === 0 && mood === "" && profile.country === undefined)) {
       await send(chatId, TEXT[lang].needArtists);
       return;
     }
-    const placeholder = (await send(chatId, TEXT[lang].searching)) as { message_id: number };
-    const messageId = placeholder.message_id;
-    const { songs, failures } = await engine.recommend(profile.userId, {
-      count: SONGS_PER_REQUEST,
-      ...(mood !== "" ? { mood } : {}),
-    });
+    const previous = cardId === undefined ? undefined : decks.get(`${chatId}:${cardId}`);
+    const retry = { inline_keyboard: [[{ text: TEXT[lang].more, callback_data: "go" }]] };
+    let messageId = cardId;
+    // Editing without a keyboard removes it, so the button can't be tapped twice while we search.
+    if (messageId !== undefined) {
+      await edit("editMessageCaption", chatId, messageId, { caption: TEXT[lang].searching });
+    } else {
+      messageId = ((await send(chatId, TEXT[lang].searching)) as { message_id: number }).message_id;
+    }
+    let result;
+    try {
+      result = await engine.recommend(profile.userId, {
+        count: SONGS_PER_REQUEST,
+        ...(mood !== "" ? { mood } : {}),
+      });
+    } catch (error) {
+      // Put the card back so its buttons work again.
+      if (cardId !== undefined) {
+        await (previous
+          ? showCard(chatId, cardId, previous)
+          : edit("editMessageCaption", chatId, cardId, { caption: TEXT[lang].error, reply_markup: retry })
+        ).catch(() => {});
+      }
+      throw error;
+    }
+    const { songs, failures } = result;
     for (const failure of failures) {
       const { error } = failure;
       log(`${failure.providerId}: ${error instanceof Error ? error.message : String(error)}`);
     }
     if (songs.length === 0) {
       const text = failures.length > 0 ? TEXT[lang].trouble : TEXT[lang].nothing;
-      return void (await edit("editMessageText", chatId, messageId, { text }));
+      return void (await (cardId === undefined
+        ? edit("editMessageText", chatId, messageId, { text })
+        : edit("editMessageCaption", chatId, messageId, { caption: text, reply_markup: retry })));
     }
     const deck: Deck = { songs, ratings: new Map(), lang, index: 0 };
+    if (cardId !== undefined) {
+      decks.set(`${chatId}:${cardId}`, deck);
+      return showCard(chatId, cardId, deck);
+    }
     // A text message can't become a photo, so the card is a new message.
     const { photo, ...content } = card(deck);
     const sent = (await withCover(photo, (cover) => api("sendPhoto", { chat_id: chatId, photo: cover, ...content }))) as {
@@ -242,7 +269,7 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
         deck.index = index;
         return showCard(chatId, messageId, deck);
       }
-      return suggest(chatId, query.from, "");
+      return suggest(chatId, query.from, "", query.message?.photo ? messageId : undefined);
     }
 
     const complaint = /^c:([a-z-]+)$/.exec(data)?.[1];
