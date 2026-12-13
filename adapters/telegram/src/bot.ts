@@ -83,6 +83,26 @@ interface Asking {
   trait?: ProxyTrait | undefined;
 }
 
+/** A blind set restored from session storage, if it still looks like one and belongs to this card. */
+function asBlindDeck(value: unknown, chatId: number, messageId: number): Deck | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const saved = value as Record<string, any>;
+  const { songs, ratings, guilty, index, lang } = saved;
+  if (saved.chatId !== chatId || saved.messageId !== messageId) return undefined;
+  if ((lang !== "en" && lang !== "fa") || !Array.isArray(songs) || !Array.isArray(ratings) || !Array.isArray(guilty)) {
+    return undefined;
+  }
+  const valid = songs.every(
+    (song) =>
+      typeof song?.songId === "string" &&
+      typeof song.track?.title === "string" &&
+      typeof song.track.artist === "string" &&
+      Array.isArray(song.reasons),
+  );
+  if (!valid || !Number.isInteger(index) || index < 0 || index >= songs.length) return undefined;
+  return { songs, ratings: new Map(ratings), guilty: new Set(guilty), index, lang, blind: true };
+}
+
 /** The text and buttons the question adds to a card. */
 function question({ lows, total, trait }: Asking, lang: Lang): { text: string; buttons: Button[][] } {
   const t = TEXT[lang];
@@ -303,8 +323,36 @@ export function createBot({
     }
   }
 
+  /** Keeps a blind set across restarts, so its card can still be rated and revealed. */
+  async function saveBlind(chatId: number, messageId: number, deck: Deck): Promise<void> {
+    if (!deck.blind) return;
+    try {
+      const userId = await store.findUserByAccount(PLATFORM, String(chatId));
+      if (userId === undefined) return;
+      const { songs, index, lang } = deck;
+      const ratings = [...deck.ratings];
+      const guilty = [...(deck.guilty ?? [])];
+      await store.saveSession(userId, "blind", { chatId, messageId, songs, index, lang, ratings, guilty });
+    } catch (error) {
+      log(`blind session: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** The blind set a tapped card belonged to before a restart. */
+  async function restoreBlind(chatId: number, messageId: number): Promise<Deck | undefined> {
+    const userId = await store.findUserByAccount(PLATFORM, String(chatId));
+    if (userId === undefined) return undefined;
+    const deck = asBlindDeck(await store.getSession(userId, "blind"), chatId, messageId);
+    if (deck) {
+      if (decks.size >= MAX_DECKS) decks.delete(decks.keys().next().value!);
+      decks.set(`${chatId}:${messageId}`, deck);
+    }
+    return deck;
+  }
+
   /** Swaps the photo in place, so the card never collapses between songs. */
   async function showCard(chatId: number, messageId: number, deck: Deck): Promise<void> {
+    await saveBlind(chatId, messageId, deck);
     const { photo, caption, parse_mode, reply_markup } = card(deck);
     await withCover(photo, (media) =>
       edit("editMessageMedia", chatId, messageId, {
@@ -590,6 +638,7 @@ export function createBot({
     };
     if (decks.size >= MAX_DECKS) decks.delete(decks.keys().next().value!);
     decks.set(`${chatId}:${sent.message_id}`, deck);
+    await saveBlind(chatId, sent.message_id, deck);
     await api("deleteMessage", { chat_id: chatId, message_id: messageId }).catch(() => {});
     dropOthers(chatId, `${chatId}:${sent.message_id}`);
     syncAudio(chatId, sent.message_id, deck);
@@ -888,7 +937,11 @@ export function createBot({
     const data = query.data ?? "";
     const chatId = query.message?.chat.id;
     const messageId = query.message?.message_id;
-    const deck = decks.get(`${chatId}:${messageId}`);
+    let deck = decks.get(`${chatId}:${messageId}`);
+    // Rating, paging or marking a blind song whose card outlived a restart.
+    if (!deck && chatId !== undefined && messageId !== undefined && /^(q|bp|g):/.test(data)) {
+      deck = await restoreBlind(chatId, messageId);
+    }
 
     const page = /^b?p:(\d{1,2})$/.exec(data);
     if (data === "go" || page) {
