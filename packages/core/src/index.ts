@@ -30,7 +30,8 @@ export type {
   StoredSong,
   UserProfile,
   UserStore,
+  RatingFilter,
 } from "./user.ts";
 export type { LikedSong, ProxyFeedbackState } from "./engine.ts";
-export { withCache } from "./cache.ts";
-export type { CacheOptions } from "./cache.ts";
+export { withCache, withStoredArtistInfo } from "./cache.ts";
+export type { ArtistInfoStore, CacheOptions } from "./cache.ts";

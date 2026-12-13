@@ -1,4 +1,4 @@
-import type { RecommendationGroup, StoredRating, StoredSong, UserId, UserProfile, UserStore } from "@harmora/core";
+import type { ArtistInfo, ArtistInfoStore, RatingFilter, RecommendationGroup, StoredRating, StoredSong, UserId, UserProfile, UserStore } from "@harmora/core";
 
 /**
  * The part of a Postgres client this store needs. A `pg` Pool or Client fits
@@ -26,6 +26,12 @@ const SCHEMA = [
      value smallint NOT NULL CHECK (value BETWEEN 1 AND 5),
      rated_at bigint NOT NULL,
      PRIMARY KEY (user_id, song_id)
+   )`,
+  // Public facts about artists, not linked to any user.
+  `CREATE TABLE IF NOT EXISTS harmora_artist_info (
+     key text PRIMARY KEY,
+     info jsonb,
+     fetched_at bigint NOT NULL
    )`,
   `CREATE TABLE IF NOT EXISTS harmora_accounts (
      platform text NOT NULL,
@@ -113,10 +119,12 @@ export class PostgresUserStore implements UserStore {
     );
   }
 
-  async listRatings(userId: UserId): Promise<readonly StoredRating[]> {
+  async listRatings(userId: UserId, { group, after }: RatingFilter = {}): Promise<readonly StoredRating[]> {
     const rows = await this.#rows(
-      `SELECT song_id, track, value, rated_at, kind FROM harmora_ratings WHERE user_id = $1 ORDER BY rated_at, song_id`,
-      [userId],
+      `SELECT song_id, track, value, rated_at, kind FROM harmora_ratings
+       WHERE user_id = $1 AND ($2::text IS NULL OR kind = $2) AND ($3::bigint IS NULL OR rated_at > $3)
+       ORDER BY rated_at, song_id`,
+      [userId, group ?? null, after !== undefined && Number.isFinite(after) ? after : null],
     );
     return rows.map((row) => ({
       songId: row.song_id as string,
@@ -167,5 +175,28 @@ export class PostgresUserStore implements UserStore {
       }
       throw error;
     }
+  }
+}
+
+/** Persistent `ArtistInfoStore`. Its table is created by `PostgresUserStore.migrate`. */
+export class PostgresArtistInfoStore implements ArtistInfoStore {
+  readonly #db: Queryable;
+
+  constructor(db: Queryable) {
+    this.#db = db;
+  }
+
+  async get(key: string) {
+    const { rows } = await this.#db.query(`SELECT info, fetched_at FROM harmora_artist_info WHERE key = $1`, [key]);
+    const row = rows[0] as Row | undefined;
+    return row && { info: row.info as ArtistInfo | null, fetchedAt: Number(row.fetched_at) };
+  }
+
+  async set(key: string, info: ArtistInfo | null, fetchedAt: number): Promise<void> {
+    await this.#db.query(
+      `INSERT INTO harmora_artist_info (key, info, fetched_at) VALUES ($1, $2, $3)
+       ON CONFLICT (key) DO UPDATE SET info = EXCLUDED.info, fetched_at = EXCLUDED.fetched_at`,
+      [key, info === null ? null : JSON.stringify(info), fetchedAt],
+    );
   }
 }

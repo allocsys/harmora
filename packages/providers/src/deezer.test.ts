@@ -76,3 +76,19 @@ test("waits once on the quota error, then reports it", async () => {
   await assert.rejects(async () => provider.search?.("x", 5), DeezerError);
   assert.deepEqual(waits, [5000]);
 });
+
+test("track tags come from the album's genres, and overlapping artist searches are shared", async () => {
+  const paths: string[] = [];
+  const deezer = createDeezerProvider({
+    fetch: (async (url: URL) => {
+      paths.push(url.pathname);
+      if (url.pathname === "/search") return Response.json({ data: [{ album: { id: 9 } }] });
+      if (url.pathname === "/album/9") return Response.json({ genres: { data: [{ name: "Pop" }] } });
+      if (url.pathname === "/search/artist") return Response.json({ data: [{ id: 1, name: "Ebi" }] });
+      return Response.json({ data: [] });
+    }) as typeof fetch,
+  });
+  assert.deepEqual(await deezer.tagsForTrack!({ artist: "Ebi", title: "x" }), ["pop"]);
+  await Promise.all([deezer.artistTopTracks!("Ebi", 5), deezer.similarArtists!("Ebi", 5)]);
+  assert.equal(paths.filter((p) => p === "/search/artist").length, 1);
+});

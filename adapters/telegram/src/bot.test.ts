@@ -4,6 +4,7 @@ import { ProviderRegistry, RecommendationEngine } from "@harmora/core";
 import type { Provider } from "@harmora/core";
 import { InMemoryUserStore } from "@harmora/storage";
 import type { Update } from "./api.ts";
+import { createTelegramApi } from "./api.ts";
 import { createBot } from "./bot.ts";
 import { createHttpServer } from "./server.ts";
 
@@ -248,4 +249,49 @@ test("the taste menu adds and removes artists, genres, regions and liked songs",
   assert.ok(buttons().some((b) => b.text.startsWith("❌")), "a 5-star song counts as liked");
   await tap(/❌/);
   assert.ok(!buttons().some((b) => b.text.startsWith("❌")));
+});
+
+test("retries when Telegram asks to wait, and never resends a message that may have arrived", async () => {
+  const waits: number[] = [];
+  let calls = 0;
+  const limited = createTelegramApi("t", "http://x", (async () =>
+    Response.json(++calls === 1 ? { ok: false, parameters: { retry_after: 2 } } : { ok: true, result: 1 })) as typeof fetch,
+    async (ms) => void waits.push(ms));
+  assert.equal(await limited("sendMessage"), 1);
+  assert.deepEqual(waits, [2000]);
+  calls = 0;
+  const down = createTelegramApi("t", "http://x", (async () => {
+    calls++;
+    throw new TypeError("fetch failed");
+  }) as typeof fetch, async () => {});
+  await assert.rejects(down("sendMessage"));
+  assert.equal(calls, 1);
+  await assert.rejects(down("editMessageMedia"));
+  assert.equal(calls, 4);
+});
+
+test("a running search doesn't hold up other taps, and only one runs at a time", async () => {
+  let finish = () => {};
+  const gate = new Promise<void>((resolve) => (finish = resolve));
+  const registry = new ProviderRegistry();
+  registry.register({ id: "slow", artistTopTracks: async (artist) => (await gate, [{ title: "a", artist, tags: [], externalIds: {} }]) });
+  const store = new InMemoryUserStore();
+  const methods: string[] = [];
+  const texts: string[] = [];
+  const dispatch = createBot({
+    api: async (method, params = {}) => (methods.push(method), texts.push(String(params.text)), { message_id: 1 }),
+    engine: new RecommendationEngine({ registry, store }),
+    store,
+    log: () => {},
+  });
+  const say = (text: string) =>
+    dispatch({ update_id: 1, message: { message_id: 1, from: { id: 7 }, chat: { id: 7, type: "private" }, text } });
+  await say("Ebi");
+  const first = say("/suggest");
+  await say("/suggest");
+  assert.match(texts.at(-1)!, /Still working/);
+  assert.ok(!methods.includes("sendPhoto"));
+  finish();
+  await first;
+  assert.ok(methods.includes("sendPhoto"));
 });

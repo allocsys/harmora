@@ -1,4 +1,4 @@
-import type { StoredRating, StoredSong, UserId, UserProfile, UserStore } from "@harmora/core";
+import type { RatingFilter, StoredRating, StoredSong, UserId, UserProfile, UserStore } from "@harmora/core";
 
 interface UserRecord {
   readonly profile: UserProfile;
@@ -39,8 +39,11 @@ export class InMemoryUserStore implements UserStore {
     this.#require(userId).ratings.set(rating.songId, structuredClone(rating));
   }
 
-  async listRatings(userId: UserId): Promise<readonly StoredRating[]> {
-    return structuredClone([...(this.#users.get(userId)?.ratings.values() ?? [])]);
+  async listRatings(userId: UserId, { group, after }: RatingFilter = {}): Promise<readonly StoredRating[]> {
+    const all = [...(this.#users.get(userId)?.ratings.values() ?? [])];
+    return structuredClone(
+      all.filter((r) => (group === undefined || r.group === group) && (after === undefined || r.ratedAt > after)),
+    );
   }
 
   async deleteUser(userId: UserId): Promise<void> {

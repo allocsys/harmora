@@ -23,7 +23,7 @@ const REJECTED_TASTE = -1;
 const FEEDBACK_MIN_RATINGS = 6;
 const FEEDBACK_MAX_AVERAGE = 2.5;
 const DEFAULT_MAX_ALIAS_LOOKUPS = 12;
-const DEFAULT_ALIAS_TIMEOUT_MS = 3000;
+const DEFAULT_ALIAS_TIMEOUT_MS = 800;
 
 const MOOD_TAGS: Readonly<Record<string, readonly string[]>> = {
   happy: ["happy", "upbeat"],
@@ -85,7 +85,7 @@ export interface EngineOptions {
   readonly now?: () => number;
   /** Artists looked up per recommendation to merge their spellings (0 turns it off). Default 12. */
   readonly maxAliasLookups?: number;
-  /** How long a recommendation waits for those lookups. Default 3000. */
+  /** How long a recommendation waits for those lookups. Default 800. */
   readonly aliasTimeoutMs?: number;
 }
 
@@ -142,6 +142,19 @@ function buildProfile(userId: UserId, input: ProfileInput): UserProfile {
     avoidArtists: cleanList(input.avoidArtists),
     ...(input.proxyFeedback !== undefined ? { proxyFeedback: input.proxyFeedback } : {}),
   };
+}
+
+/** The result, or undefined if it takes longer than `ms`. */
+async function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), ms);
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Moves songs so that the same artist is not heard twice in a row, where the list allows it. */
@@ -293,8 +306,7 @@ export class RecommendationEngine {
     if (!Number.isInteger(value) || value < 1 || value > 5) {
       throw new RangeError(`rating must be an integer between 1 and 5, got ${value}`);
     }
-    await this.#profile(userId);
-    const song = await this.#store.getSong(userId, id);
+    const [, song] = await Promise.all([this.#profile(userId), this.#store.getSong(userId, id)]);
     if (song === undefined) throw new UnknownSongError(id);
 
     let { track } = song;
@@ -320,8 +332,7 @@ export class RecommendationEngine {
   async proxyFeedback(userId: UserId): Promise<ProxyFeedbackState> {
     const profile = await this.#profile(userId);
     const since = profile.proxyFeedback?.askedAt ?? Number.NEGATIVE_INFINITY;
-    const values = (await this.#store.listRatings(userId))
-      .filter((r) => r.group === "proxy" && r.ratedAt > since)
+    const values = (await this.#store.listRatings(userId, { group: "proxy", after: since }))
       .map((r) => r.value);
     const average = values.length === 0 ? 0 : values.reduce((sum, v) => sum + v, 0) / values.length;
     return {
@@ -486,7 +497,10 @@ export class RecommendationEngine {
       .map(([tag]) => tag);
     if (tags.length === 0) {
       // Nothing rated yet: borrow the tags of the favorite artists.
-      const infos = await Promise.all(seedArtists.map((artist) => registry.queryArtistInfo(artist)));
+      // A slow source is not worth waiting for; its answer is cached for next time.
+      const infos = await Promise.all(
+        seedArtists.map((artist) => within(registry.queryArtistInfo(artist), this.#aliasTimeoutMs)),
+      ).then((all) => all.filter((i) => i !== undefined));
       failures.push(...infos.flatMap((i) => i.failures));
       tags = [...new Set(infos.flatMap((i) => i.info?.tags.slice(0, 2) ?? []))];
     }

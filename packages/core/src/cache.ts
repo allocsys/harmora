@@ -1,4 +1,6 @@
+import { normalizeText } from "./normalize.ts";
 import type { Provider, ProviderCapability } from "./provider.ts";
+import type { ArtistInfo } from "./types.ts";
 
 const DEFAULT_TTL_MS = 60 * 60 * 1000;
 const DEFAULT_MAX_ENTRIES = 1000;
@@ -6,6 +8,8 @@ const DEFAULT_MAX_ENTRIES = 1000;
 export interface CacheOptions {
   /** How long an answer stays fresh. Default one hour. */
   readonly ttlMs?: number;
+  /** Longer or shorter freshness for particular capabilities. */
+  readonly ttlByCapability?: Partial<Record<ProviderCapability, number>>;
   /** Least recently used answers are dropped beyond this. Default 1000. */
   readonly maxEntries?: number;
   /** Clock, injectable for tests. */
@@ -44,7 +48,7 @@ export function withCache(provider: Provider, options: CacheOptions = {}): Provi
   // Insertion order doubles as recency order.
   const entries = new Map<string, Entry>();
 
-  function cached(key: string, load: () => Promise<unknown>): Promise<unknown> {
+  function cached(key: string, ttl: number, load: () => Promise<unknown>): Promise<unknown> {
     const hit = entries.get(key);
     entries.delete(key);
     if (hit !== undefined && hit.expiresAt > now()) {
@@ -59,7 +63,7 @@ export function withCache(provider: Provider, options: CacheOptions = {}): Provi
     }
     entry.value.then(
       () => {
-        entry.expiresAt = now() + ttlMs;
+        entry.expiresAt = now() + ttl;
       },
       () => {
         if (entries.get(key) === entry) entries.delete(key);
@@ -73,7 +77,38 @@ export function withCache(provider: Provider, options: CacheOptions = {}): Provi
     const method = provider[name] as ((...args: unknown[]) => Promise<unknown>) | undefined;
     if (method === undefined) continue;
     wrapped[name] = (...args: unknown[]) =>
-      cached(JSON.stringify([name, ...args]), async () => method.apply(provider, args));
+      cached(JSON.stringify([name, ...args]), options.ttlByCapability?.[name] ?? ttlMs, async () => method.apply(provider, args));
   }
   return wrapped as unknown as Provider;
+}
+
+/** Remembers artist info across restarts. `info` is null for an artist nobody knows. */
+export interface ArtistInfoStore {
+  get(key: string): Promise<{ readonly info: ArtistInfo | null; readonly fetchedAt: number } | undefined>;
+  set(key: string, info: ArtistInfo | null, fetchedAt: number): Promise<void>;
+}
+
+const DEFAULT_PERSIST_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Answers `artistInfo` from the store when it can. A broken store never breaks a lookup. */
+export function withStoredArtistInfo(
+  provider: Provider,
+  store: ArtistInfoStore,
+  options: { readonly ttlMs?: number; readonly now?: () => number } = {},
+): Provider {
+  const lookup = provider.artistInfo?.bind(provider);
+  if (lookup === undefined) return provider;
+  const ttlMs = options.ttlMs ?? DEFAULT_PERSIST_MS;
+  const now = options.now ?? Date.now;
+  return {
+    ...provider,
+    async artistInfo(artist: string) {
+      const key = `${provider.id}:${normalizeText(artist)}`;
+      const saved = await store.get(key).catch(() => undefined);
+      if (saved !== undefined && now() - saved.fetchedAt < ttlMs) return saved.info ?? undefined;
+      const info = await lookup(artist);
+      await store.set(key, info ?? null, now()).catch(() => {});
+      return info;
+    },
+  };
 }

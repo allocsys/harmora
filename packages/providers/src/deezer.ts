@@ -7,6 +7,8 @@ const MAX_LIMIT = 100;
 const QUOTA_CODE = 4;
 /** Deezer allows 50 requests per 5 seconds. */
 const QUOTA_WAIT_MS = 5_000;
+/** Requests started per window, kept under the quota. */
+const QUOTA_REQUESTS = 45;
 const MAX_CACHED_IDS = 1000;
 
 export interface DeezerOptions {
@@ -66,7 +68,7 @@ function checkLimit(limit: number): number {
 
 /**
  * Deezer's public catalogue: free, no key or account. Deezer has no per-track
- * similarity or tags, so similar tracks come from the artist's radio, and tags
+ * similarity or per-track tags (album genres stand in), so similar tracks come from the artist's radio, and tags
  * and country charts come from playlists.
  */
 export function createDeezerProvider(options: DeezerOptions = {}): Provider {
@@ -77,10 +79,22 @@ export function createDeezerProvider(options: DeezerOptions = {}): Provider {
   const regionNames = new Intl.DisplayNames(["en"], { type: "region" });
   const artistIds = new Map<string, number>();
 
+  const starts: number[] = [];
+  /** Waits until another request fits in the quota window. */
+  async function takeSlot(): Promise<void> {
+    for (;;) {
+      const now = Date.now();
+      while (starts.length > 0 && now - starts[0]! >= QUOTA_WAIT_MS) starts.shift();
+      if (starts.length < QUOTA_REQUESTS) return void starts.push(now);
+      await sleep(QUOTA_WAIT_MS - (now - starts[0]!));
+    }
+  }
+
   async function call(path: string, params: Record<string, string | number> = {}, retry = true): Promise<unknown> {
     const url = new URL(`${baseUrl}${path}`);
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value));
-    const response = await doFetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    await takeSlot();
+    const response = await doFetch(url, { headers: { "accept-language": "en" }, signal: AbortSignal.timeout(timeoutMs) });
     let body: unknown;
     try {
       body = await response.json();
@@ -100,7 +114,20 @@ export function createDeezerProvider(options: DeezerOptions = {}): Provider {
   }
 
   /** The id of the artist with exactly this name, else Deezer's best match. */
-  async function artistId(name: string): Promise<number | undefined> {
+  const searching = new Map<string, Promise<number | undefined>>();
+
+  /** As `findArtistId`, sharing one search between callers asking at the same time. */
+  function artistId(name: string): Promise<number | undefined> {
+    const key = normalizeText(name);
+    let pending = searching.get(key);
+    if (pending === undefined) {
+      pending = findArtistId(name).finally(() => searching.delete(key));
+      searching.set(key, pending);
+    }
+    return pending;
+  }
+
+  async function findArtistId(name: string): Promise<number | undefined> {
     const key = normalizeText(name);
     if (key === "") return undefined;
     const cached = artistIds.get(key);
@@ -122,6 +149,18 @@ export function createDeezerProvider(options: DeezerOptions = {}): Provider {
 
   return {
     id: "deezer",
+
+    /** Deezer only tags albums, so these are the genres of the track's album. */
+    async tagsForTrack(track: TrackRef) {
+      const clean = (value: string) => value.replaceAll('"', " ");
+      const q = `artist:"${clean(track.artist)}" track:"${clean(track.title)}"`;
+      const [found] = items(await call("/search", { q, limit: 1 }));
+      const albumId = isRecord(found?.album) ? found.album.id : undefined;
+      if (typeof albumId !== "number") return [];
+      const album = await call(`/album/${albumId}`);
+      const genres = isRecord(album) ? items(album.genres) : [];
+      return genres.flatMap((g) => str(g.name)?.toLowerCase() ?? []);
+    },
 
     async similarTracks(seed: TrackRef, limit: number) {
       const max = checkLimit(limit);
