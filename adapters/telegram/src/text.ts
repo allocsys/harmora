@@ -1,4 +1,4 @@
-import type { RecommendationReason } from "@harmora/core";
+import type { ProxyComplaint, RecommendationReason } from "@harmora/core";
 
 export type Lang = "en" | "fa";
 
@@ -24,6 +24,8 @@ const en = {
   expired: "I no longer know that song. Send /suggest for new ones.",
   error: "Something went wrong. Please try again.",
   listen: "▶️ YouTube",
+  askProxy: "The new artists don't seem to be landing. What's wrong with them?",
+  complaintSaved: "Thanks, I'll take that into account.",
 };
 
 const fa: typeof en = {
@@ -48,9 +50,19 @@ const fa: typeof en = {
   expired: "این آهنگ را دیگر ندارم. دوباره /suggest را بفرست.",
   error: "مشکلی پیش آمد. دوباره تلاش کن.",
   listen: "▶️ یوتیوب",
+  askProxy: "انگار خواننده‌های جدید به دلت ننشسته‌اند. مشکلشان چیست؟",
+  complaintSaved: "ممنون، در نظر می‌گیرم.",
 };
 
 export const TEXT: Readonly<Record<Lang, typeof en>> = { en, fa };
+
+export const COMPLAINTS: Readonly<Record<ProxyComplaint, Readonly<Record<Lang, string>>>> = {
+  "too-different": { en: "Too different from what I like", fa: "خیلی با سلیقه‌ام فرق دارد" },
+  "wrong-language": { en: "Wrong language or region", fa: "زبان یا منطقه‌اش مناسب نیست" },
+  "wrong-era": { en: "Too old or too new", fa: "خیلی قدیمی یا خیلی جدید است" },
+  "already-known": { en: "I already know them", fa: "از قبل می‌شناسمشان" },
+  other: { en: "Something else", fa: "چیز دیگر" },
+};
 
 export function describeReason(reason: RecommendationReason, lang: Lang): string {
   const isFa = lang === "fa";

@@ -1,7 +1,7 @@
 import { UnknownSongError, normalizeText } from "@harmora/core";
-import type { Recommendation, RecommendationEngine, UserProfile, UserStore, RatingValue } from "@harmora/core";
+import type { ProxyComplaint, Recommendation, RecommendationEngine, UserId, UserProfile, UserStore, RatingValue } from "@harmora/core";
 import type { Button, CallbackQuery, Message, TelegramApi, TelegramUser, Update } from "./api.ts";
-import { TEXT, describeReason } from "./text.ts";
+import { COMPLAINTS, TEXT, describeReason } from "./text.ts";
 import type { Lang } from "./text.ts";
 
 const PLATFORM = "telegram";
@@ -118,6 +118,15 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
     return profile;
   }
 
+  /** Asks what is wrong once the engine says new artists keep getting low ratings. */
+  async function askIfDue(chatId: number, userId: UserId, lang: Lang): Promise<void> {
+    if (!(await engine.proxyFeedback(userId)).due) return;
+    const buttons = Object.entries(COMPLAINTS).map(([id, label]) => [{ text: label[lang], callback_data: `c:${id}` }]);
+    await send(chatId, TEXT[lang].askProxy, buttons);
+    // Recorded only after the question went out, so a failed send asks again later.
+    await engine.answerProxyFeedback(userId);
+  }
+
   async function suggest(chatId: number, user: TelegramUser, mood: string): Promise<void> {
     const lang = langOf(user);
     const profile = await findProfile(user);
@@ -208,6 +217,16 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
       return suggest(chatId, query.from, "");
     }
 
+    const complaint = /^c:([a-z-]+)$/.exec(data)?.[1];
+    if (complaint !== undefined && Object.hasOwn(COMPLAINTS, complaint)) {
+      const profile = await findProfile(query.from);
+      if (!profile) return void (await answer());
+      await engine.answerProxyFeedback(profile.userId, complaint as ProxyComplaint);
+      await answer();
+      if (chatId === undefined || messageId === undefined) return;
+      return edit(chatId, messageId, { text: t.complaintSaved });
+    }
+
     const match = /^r:([\w-]+):([1-5])$/.exec(data);
     const profile = await findProfile(query.from);
     if (!match?.[1] || !profile) return void (await answer(t.expired));
@@ -219,11 +238,13 @@ export function createBot({ api, engine, store, log = console.error }: BotOption
       throw error;
     }
     await answer(`${t.rated} ${value}⭐`);
-    if (!deck || chatId === undefined || messageId === undefined) return;
+    if (chatId === undefined || messageId === undefined) return;
+    if (!deck) return askIfDue(chatId, profile.userId, langOf(query.from));
     deck.ratings.set(match[1], value);
     // Rating a song moves on to the next one.
     if (deck.songs[deck.index]?.songId === match[1] && deck.index < deck.songs.length - 1) deck.index++;
     await edit(chatId, messageId, card(deck));
+    await askIfDue(chatId, profile.userId, deck.lang);
   }
 
   async function handle(update: Update): Promise<void> {
