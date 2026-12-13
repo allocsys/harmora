@@ -412,6 +412,24 @@ test("popularity steers between hits and hidden gems", async () => {
   assert.deepEqual(await order("obscure"), ["Deep Cut", "Big Hit"]);
 });
 
+test("a song with no popularity reading ranks between hits and gems, whichever side is picked", async () => {
+  const provider: Provider = {
+    id: "fame-unknown",
+    chartsByCountry: async () => [
+      { ...t("Star", "Big Hit"), popularity: 0.95 },
+      t("Mystery", "No Reading"),
+      { ...t("Nobody", "Deep Cut"), popularity: 0.02 },
+    ],
+  };
+  const { engine } = setup(provider);
+  const order = async (popularity: "hits" | "obscure") => {
+    const { userId } = await engine.createProfile({ country: "ES", popularity });
+    return (await engine.recommend(userId, { count: 3 })).songs.map((s) => s.track.title);
+  };
+  assert.deepEqual(await order("hits"), ["Big Hit", "No Reading", "Deep Cut"]);
+  assert.deepEqual(await order("obscure"), ["Deep Cut", "No Reading", "Big Hit"]);
+});
+
 test("inferred taste lists what the ratings say, and each correction takes effect", async () => {
   const { engine, store } = setup(catalog);
   const { userId } = await engine.createProfile({ favoriteArtists: ["Fav"], genres: ["rock"] });
