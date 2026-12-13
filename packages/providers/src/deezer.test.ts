@@ -17,6 +17,11 @@ function make(routes: Record<string, unknown>) {
   return { provider, calls, waits };
 }
 
+function need<T>(fn: T | undefined): T {
+  assert.ok(fn, "capability missing");
+  return fn;
+}
+
 const song = (id: number, title: string, artist: string) => ({ id, title, artist: { name: artist } });
 const artists = { data: [{ id: 1, name: "Ebi Tribute" }, { id: 2, name: "Ebi" }] };
 
@@ -125,4 +130,20 @@ test("previewUrl asks Deezer for the track again, so the link is fresh", async (
   assert.equal(await provider.previewUrl?.({ ...track, externalIds: {} }), undefined);
   assert.equal(await provider.previewUrl?.({ ...track, externalIds: { deezer: "../x" } }), undefined);
   assert.equal(calls.length, 2);
+});
+
+test("when too many calls already wait for a quota slot, the next fails at once", async () => {
+  const fake = async () => new Response(JSON.stringify({ data: [] }));
+  // A wait that never ends: the quota window is full and callers pile up.
+  const provider = createDeezerProvider({ fetch: fake as typeof fetch, sleep: () => new Promise(() => {}) });
+  const search = () => need(provider.search)("x", 1);
+  for (let i = 0; i < 45; i++) await search();
+  let refused = 0;
+  for (let i = 0; i < 65; i++) {
+    search().catch((error: unknown) => {
+      if (error instanceof DeezerError && /busy/.test(error.message)) refused++;
+    });
+  }
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(refused, 5);
 });

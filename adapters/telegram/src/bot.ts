@@ -19,6 +19,13 @@ const MAX_DECKS = 500;
 /** Searches one person may start per window: each costs many data-source requests. */
 const MAX_SEARCHES = 10;
 const SEARCH_WINDOW_MS = 60_000;
+/** Lookups one person may cost per window, in requests to the music sources: a typed name is two, a link two, an import three. */
+const MAX_LOOKUPS = 20;
+const LOOKUP_WINDOW_MS = 60_000;
+/** Searches running at once for everyone: each is dozens of requests to sources that allow few. */
+const MAX_CONCURRENT_SEARCHES = 4;
+/** People an allowance remembers before it sweeps out those who stopped asking. */
+const MAX_TRACKED_PEOPLE = 2_000;
 /** Previews one person may ask for per window: each is a data-source request and a message in the chat. */
 const MAX_PREVIEWS = 10;
 const PREVIEW_WINDOW_MS = 60_000;
@@ -151,6 +158,29 @@ function card(deck: Deck) {
   };
 }
 
+/** `max` units of work per `windowMs` for each person; false, and nothing counted, when a request would go over. */
+export function createAllowance(
+  max: number,
+  windowMs: number,
+): ((id: number, cost?: number) => boolean) & { readonly tracked: () => number } {
+  const asks = new Map<number, { at: number; cost: number }[]>();
+  const allow = (id: number, cost = 1): boolean => {
+    const now = Date.now();
+    if (asks.size > MAX_TRACKED_PEOPLE) {
+      for (const [other, list] of asks) if (now - list[list.length - 1]!.at >= windowMs) asks.delete(other);
+    }
+    const recent = (asks.get(id) ?? []).filter((ask) => now - ask.at < windowMs);
+    if (recent.reduce((sum, ask) => sum + ask.cost, 0) + cost > max) {
+      if (recent.length === 0) asks.delete(id);
+      else asks.set(id, recent);
+      return false;
+    }
+    asks.set(id, [...recent, { at: now, cost }]);
+    return true;
+  };
+  return Object.assign(allow, { tracked: () => asks.size });
+}
+
 /** Turns Telegram updates into engine calls. Holds no music logic of its own. */
 export function createBot({ api, engine, store, log = console.error, fetch: doFetch = globalThis.fetch }: BotOptions) {
   // Updates from one person run in order, so two messages can't create two profiles.
@@ -162,10 +192,11 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
   const searching = new Set<number>();
   /** People whose next typed message answers "what is wrong?". In memory only. */
   const awaitingNote = new Set<number>();
-  const searches = new Map<number, number[]>();
-  /** People with a preview lookup under way, and when each asked recently. */
+  const allowSearch = createAllowance(MAX_SEARCHES, SEARCH_WINDOW_MS);
+  const allowLookup = createAllowance(MAX_LOOKUPS, LOOKUP_WINDOW_MS);
+  const allowPreview = createAllowance(MAX_PREVIEWS, PREVIEW_WINDOW_MS);
+  /** People with a preview lookup under way. */
   const previewing = new Set<number>();
-  const previewAsks = new Map<number, number[]>();
   /** Fresh preview links by person and song, so repeated taps cost nothing. */
   const freshPreviews = new Map<string, { at: number; url: string; title: string; artist: string }>();
   /** Running battles by message. In memory only. */
@@ -234,13 +265,12 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
    * ratings and paging don't wait for it. Only one search runs at a time.
    */
   async function suggest(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number, kind: SearchKind = "batch"): Promise<void> {
-    const now = Date.now();
-    const recent = (searches.get(user.id) ?? []).filter((at) => now - at < SEARCH_WINDOW_MS);
-    if (searching.has(user.id) || recent.length >= MAX_SEARCHES) {
-      return void (await send(chatId, TEXT[langOf(user)].busy));
-    }
+    const t = TEXT[langOf(user)];
+    if (searching.has(user.id)) return void (await send(chatId, t.busy));
+    // Everyone shares the sources' quotas: past a few searches at once, wait for one to end.
+    if (searching.size >= MAX_CONCURRENT_SEARCHES) return void (await send(chatId, t.crowded));
+    if (!allowSearch(user.id)) return void (await send(chatId, t.busy));
     searching.add(user.id);
-    searches.set(user.id, [...recent, now]);
     try {
       await search(chatId, user, release, mood, cardId, kind);
     } finally {
@@ -433,17 +463,14 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     if (chatId === undefined || userId === undefined) return void (await answer(t.expired));
     // One lookup at a time and a few a minute, whatever the song: each one is a
     // request to the data source, which everyone shares, and a message in the chat.
-    const now = Date.now();
-    const recent = (previewAsks.get(query.from.id) ?? []).filter((at) => now - at < PREVIEW_WINDOW_MS);
-    if (previewing.has(query.from.id) || recent.length >= MAX_PREVIEWS) return void (await answer(t.slowDown));
-    previewAsks.set(query.from.id, [...recent, now]);
+    if (previewing.has(query.from.id) || !allowPreview(query.from.id)) return void (await answer(t.slowDown));
     previewing.add(query.from.id);
     try {
       // Looking the link up can take a moment; the person's other taps needn't wait.
       release();
       const key = `${userId}:${id}`;
       let preview = freshPreviews.get(key);
-      if (preview === undefined || now - preview.at >= PREVIEW_REUSE_MS) {
+      if (preview === undefined || Date.now() - preview.at >= PREVIEW_REUSE_MS) {
         freshPreviews.delete(key);
         try {
           const found = await engine.previewFor(userId, id);
@@ -478,8 +505,11 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     const profile = await ensureProfile(user);
     const known = new Set(profile.favoriteArtists.map(normalizeText));
     const fresh = names.filter((name) => !known.has(normalizeText(name))).slice(0, MAX_CHECKED_NAMES);
+    // Checking spellings costs requests to shared sources. Past the allowance the
+    // names are saved as typed, without suggestions, rather than dropped.
+    const checked = fresh.length > 0 && allowLookup(user.id, fresh.length * 2);
     const matches = new Map(
-      await Promise.all(fresh.map(async (name) => [name, await engine.matchArtist(name)] as const)),
+      checked ? await Promise.all(fresh.map(async (name) => [name, await engine.matchArtist(name)] as const)) : [],
     );
     const spelled = names.map((name) => matches.get(name)?.exact ?? name);
     await engine.updateProfile(profile.userId, { favoriteArtists: addNames(profile.favoriteArtists, spelled) });
@@ -557,6 +587,7 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
       }
       if (await menu.typed(chatId, user, text)) return;
       if (/https?:\/\//i.test(text)) {
+        if (!allowLookup(user.id, 2)) return void (await send(chatId, t.tooFast));
         const seed = await seedFromLink(text, doFetch);
         if (seed) return seedSong(chatId, user, seed);
         return void (await send(chatId, t.seedFailed));
@@ -594,6 +625,7 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     } else if (command === "import") {
       const username = argument.split(/\s+/)[0] ?? "";
       if (username === "") return void (await send(chatId, t.importUsage));
+      if (!allowLookup(user.id, 3)) return void (await send(chatId, t.tooFast));
       const artists = await listenBrainzArtists(username, doFetch);
       if (artists.length === 0) return void (await send(chatId, t.importFailed));
       const profile = await ensureProfile(user);

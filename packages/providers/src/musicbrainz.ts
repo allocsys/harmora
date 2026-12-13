@@ -8,6 +8,8 @@ const DEFAULT_MIN_INTERVAL_MS = 1100;
 /** MusicBrainz answers 503 (and sometimes 429) when it is rate limiting or busy. */
 const RETRYABLE_STATUSES = new Set([429, 503]);
 const DEFAULT_MAX_RETRIES = 2;
+/** Requests allowed to wait at one a second: the longest line is about this many seconds. */
+const DEFAULT_MAX_QUEUED = 20;
 const DEFAULT_RETRY_DELAY_MS = 2000;
 const MAX_RETRY_DELAY_MS = 10_000;
 const MAX_LIMIT = 100;
@@ -39,6 +41,8 @@ export interface MusicBrainzOptions {
   /** Clock and timer, injectable for tests. */
   readonly now?: () => number;
   readonly sleep?: (ms: number) => Promise<void>;
+  /** Requests allowed to wait for their turn; past it a call fails at once instead of queueing. */
+  readonly maxQueued?: number;
 }
 
 /** Thrown for failed or unreadable MusicBrainz responses. */
@@ -189,6 +193,7 @@ export function createMusicBrainzProvider(options: MusicBrainzOptions): Provider
   const minIntervalMs = options.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS;
   const maxRetries = Math.max(0, Math.floor(options.maxRetries ?? DEFAULT_MAX_RETRIES));
   const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
+  const maxQueued = options.maxQueued ?? DEFAULT_MAX_QUEUED;
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
@@ -201,10 +206,16 @@ export function createMusicBrainzProvider(options: MusicBrainzOptions): Provider
 
   let turn: Promise<void> = Promise.resolve();
   let nextStart = 0;
+  let queued = 0;
 
   /** Resolves when the caller may start its request; callers queue in order. */
   function waitForTurn(): Promise<void> {
+    // A caller that stopped waiting leaves its request in the line, so the line is
+    // kept short: past it, fail at once and let the caller go without.
+    if (queued >= maxQueued) return Promise.reject(new MusicBrainzError("MusicBrainz is busy: too many requests waiting", 429));
+    queued++;
     const mine = turn.then(async () => {
+      queued--;
       const delay = nextStart - now();
       if (delay > 0) await sleep(delay);
       nextStart = now() + minIntervalMs;

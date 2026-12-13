@@ -219,3 +219,17 @@ test("searchArtists returns fuzzy hits with their aliases, best score first", as
   assert.deepEqual(found[0]?.aliases, ["گوگوش", "Faegheh Atashin"]);
   assert.equal(found[1]?.name, "Googoosh Tribute");
 });
+
+test("a call that would queue behind too many others fails at once, and the line clears", async () => {
+  const { provider, calls } = make({ artists: [] }, { options: { minIntervalMs: 1000, maxQueued: 3 } });
+  const search = (name: string) => need(provider.searchArtists)(name, 3);
+  const results = await Promise.allSettled(["a", "b", "c", "d", "e", "f"].map(search));
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 3);
+  const refused = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+  assert.equal(refused.length, 3);
+  assert.ok(refused.every((r) => r.reason instanceof MusicBrainzError && r.reason.status === 429));
+  assert.equal(calls.length, 3);
+  // Once the line has gone, calls are accepted again.
+  await search("g");
+  assert.equal(calls.length, 4);
+});

@@ -67,6 +67,30 @@ test(`${kind}: session state round-trips, replaces and deletes`, async () => {
   await assert.rejects(() => store.saveSession("nobody", "battle", {}), /Unknown user/);
 });
 
+test(`${kind}: keeps the newest unrated songs and every rated one`, async () => {
+  const store = await create();
+  await store.createUser(profile("u"));
+  const song = (songId: string) => ({ songId, track });
+  await store.saveSongs("u", [song("rated")]);
+  await store.saveRating("u", { songId: "rated", track, value: 5, ratedAt: 1 });
+  for (let i = 0; i < 21; i++) {
+    await store.saveSongs("u", Array.from({ length: 100 }, (_, j) => song(`s${i * 100 + j}`)));
+  }
+  // 2100 unrated shown: the oldest hundred are gone, the rest and the rated song stay.
+  assert.equal(await store.getSong("u", "s99"), undefined);
+  assert.ok(await store.getSong("u", "s100"));
+  assert.ok(await store.getSong("u", "s2099"));
+  assert.ok(await store.getSong("u", "rated"));
+  // A song shown again counts as new, so the one that goes is another from its old batch.
+  await store.saveSongs("u", [song("s100")]);
+  await store.saveSongs("u", [song("extra")]);
+  assert.ok(await store.getSong("u", "s100"));
+  assert.ok(await store.getSong("u", "extra"));
+  let gone = 0;
+  for (let n = 101; n < 200; n++) if ((await store.getSong("u", `s${n}`)) === undefined) gone++;
+  assert.equal(gone, 1);
+});
+
 test(`${kind}: deleteUser removes everything about that user only`, async () => {
   const store = await create();
   for (const id of ["u1", "u2"]) {

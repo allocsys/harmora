@@ -8,6 +8,9 @@ interface UserRecord {
 }
 
 /** Keeps everything in process memory: for tests and development. Lost on restart. */
+/** Unrated songs kept per person, newest first. */
+const MAX_UNRATED_SONGS = 2000;
+
 export class InMemoryUserStore implements UserStore {
   readonly #users = new Map<UserId, UserRecord>();
   readonly #accounts = new Map<string, UserId>();
@@ -29,7 +32,14 @@ export class InMemoryUserStore implements UserStore {
 
   async saveSongs(userId: UserId, songs: readonly StoredSong[]): Promise<void> {
     const record = this.#require(userId);
-    for (const song of songs) record.songs.set(song.songId, structuredClone(song));
+    for (const song of songs) {
+      // Delete first so a song shown again counts as the newest.
+      record.songs.delete(song.songId);
+      record.songs.set(song.songId, structuredClone(song));
+    }
+    // Songs shown but never rated only matter while their card can still be tapped.
+    const unrated = [...record.songs.keys()].filter((id) => !record.ratings.has(id));
+    for (const id of unrated.slice(0, Math.max(0, unrated.length - MAX_UNRATED_SONGS))) record.songs.delete(id);
   }
 
   async getSong(userId: UserId, songId: string): Promise<StoredSong | undefined> {
