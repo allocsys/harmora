@@ -104,6 +104,7 @@ const en = {
   bubble: "🫧 Bubble score",
   explore: "🗺 Region explorer",
   radarButton: "📡 Emerging radar",
+  albumButton: "💿 Album mode",
   exploreHome: "What's charting where? Pick a country.",
   bubbleLabels: "Narrow|Balanced|Wide",
   bubbleText:
@@ -190,6 +191,7 @@ const fa: typeof en = {
   bubble: "🫧 حباب سلیقه",
   explore: "🗺 گشت‌وگذار کشورها",
   radarButton: "📡 رادار تازه‌ها",
+  albumButton: "💿 حالت آلبوم",
   exploreHome: "کجا چه چیزی محبوب است؟ یک کشور انتخاب کن.",
   bubbleLabels: "تنگ|متعادل|گسترده",
   bubbleText:
@@ -272,6 +274,7 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
       [{ text: TEXTS[lang].blindButton, callback_data: "blind" }],
       [{ text: TEXT[lang].explore, callback_data: "m:look" }],
       [{ text: TEXT[lang].radarButton, callback_data: "em" }],
+      [{ text: TEXT[lang].albumButton, callback_data: "alb" }],
       [back(lang)],
     ],
   });

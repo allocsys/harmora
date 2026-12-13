@@ -156,6 +156,8 @@ interface Deck {
   readonly chart?: string | undefined;
   /** Only songs still under the radar. */
   readonly emerging?: boolean;
+  /** Each card is an album: its best song and a few more from it. */
+  readonly albums?: boolean;
   /** Songs the listener already liked, brought back. */
   readonly rediscover?: boolean;
   /** The stars the bot expects each song to get, made before any of them is rated. */
@@ -190,7 +192,7 @@ function card(deck: Deck) {
   nav.push(
     index < songs.length - 1
       ? { text: t.next, callback_data: `${turn}:${index + 1}` }
-      : { text: t.more, callback_data: deck.blind ? "blind" : deck.rediscover ? "redisc" : deck.chart ? `rg:${deck.chart}` : deck.emerging ? "em" : "go" },
+      : { text: t.more, callback_data: deck.blind ? "blind" : deck.rediscover ? "redisc" : deck.chart ? `rg:${deck.chart}` : deck.emerging ? "em" : deck.albums ? "alb" : "go" },
   );
   const starStyle = (n: number) => (n <= 2 ? { style: "danger" as const } : n >= 4 ? { style: "success" as const } : {});
   const stars: Button[] = [1, 2, 3, 4, 5].map((n) => ({
@@ -226,7 +228,12 @@ function card(deck: Deck) {
       ? escapeHtml(asked.text)
       : (hidden
         ? `<b>${t.mystery}</b>\n${t.blindHint}\n\n`
-        : `<b>${escapeHtml(track.title)}</b>\n${escapeHtml(track.artist)}\n` +
+        : deck.albums && track.album
+          ? `<b>${escapeHtml(track.album)}</b>\n${escapeHtml(track.artist)}\n\n` +
+            [song, ...(song.albumMates ?? [])].map((s) => `• ${escapeHtml(s.track.title)}`).join("\n") +
+            "\n\n" +
+            (reason ? `<i>${escapeHtml(describeReason(reason, lang))}</i>\n` : "")
+          : `<b>${escapeHtml(track.title)}</b>\n${escapeHtml(track.artist)}\n` +
           // A single is named after its song, which would only repeat the title.
           (track.album && normalizeText(track.album) !== normalizeText(track.title)
             ? `💿 ${escapeHtml(track.album)}\n\n`
@@ -507,7 +514,7 @@ export function createBot({
    * `release` lets this person's next updates run while the search goes on, so
    * ratings and paging don't wait for it. Only one search runs at a time.
    */
-  async function suggest(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number, kind: SearchKind = "batch", only: Pick<RecommendOptions, "moodOnly" | "like" | "chart" | "emerging"> = {}): Promise<void> {
+  async function suggest(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number, kind: SearchKind = "batch", only: Pick<RecommendOptions, "moodOnly" | "like" | "chart" | "emerging" | "albums"> = {}): Promise<void> {
     const t = TEXT[langOf(user)];
     if (searching.has(user.id)) return void (await send(chatId, t.busy));
     // Everyone shares the sources' quotas: past a few searches at once, wait for one to end.
@@ -521,7 +528,7 @@ export function createBot({
     }
   }
 
-  async function search(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId: number | undefined, kind: SearchKind, only: Pick<RecommendOptions, "moodOnly" | "like" | "chart" | "emerging">): Promise<void> {
+  async function search(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId: number | undefined, kind: SearchKind, only: Pick<RecommendOptions, "moodOnly" | "like" | "chart" | "emerging" | "albums">): Promise<void> {
     const lang = langOf(user);
     const calibrating = kind === "calibrate";
     // Taste checks, battles and blind sets are how a brand-new listener can start, profile or not.
@@ -556,7 +563,7 @@ export function createBot({
               ? { text: TEXT[lang].blindButton, callback_data: "blind" }
               : kind === "rediscover"
                 ? { text: TEXT[lang].rediscoverButton, callback_data: "redisc" }
-                : { text: TEXT[lang].more, callback_data: only.chart ? `rg:${only.chart}` : only.emerging ? "em" : "go" },
+                : { text: TEXT[lang].more, callback_data: only.chart ? `rg:${only.chart}` : only.emerging ? "em" : only.albums ? "alb" : "go" },
         ],
       ],
     };
@@ -648,7 +655,7 @@ export function createBot({
       await api("deleteMessage", { chat_id: chatId, message_id: messageId }).catch(() => {});
       return;
     }
-    const deck: Deck = { songs, ratings: new Map(), lang, index: 0, ...(calibrating ? { calibrating } : {}), ...(kind === "blind" ? { blind: true } : {}), ...(kind === "rediscover" ? { rediscover: true } : {}), ...(only.emerging ? { emerging: true } : {}), chart: only.chart };
+    const deck: Deck = { songs, ratings: new Map(), lang, index: 0, ...(calibrating ? { calibrating } : {}), ...(kind === "blind" ? { blind: true } : {}), ...(kind === "rediscover" ? { rediscover: true } : {}), ...(only.emerging ? { emerging: true } : {}), ...(only.albums ? { albums: true } : {}), chart: only.chart };
     // Guessed now, before any rating of this batch changes the taste. Blind sets keep the guess hidden.
     if (kind === "batch" && !calibrating && !profile.hideGuesses) {
       const guesses = await engine
@@ -1027,6 +1034,13 @@ export function createBot({
       return suggest(chatId, query.from, release, "", card, "batch", { emerging: true });
     }
 
+    if (data === "alb") {
+      await answer();
+      if (chatId === undefined) return;
+      const card = query.message?.photo ? messageId : undefined;
+      return suggest(chatId, query.from, release, "", card, "batch", { albums: true });
+    }
+
     if (data === "cal") {
       await answer();
       if (chatId === undefined || messageId === undefined) return;
@@ -1185,6 +1199,10 @@ export function createBot({
     }
     try {
       await engine.recordRating(userId, match[1], value);
+      // An album card rates every song it lists.
+      for (const mate of deck?.albums ? (deck.songs.find((s) => s.songId === match[1])?.albumMates ?? []) : []) {
+        await engine.recordRating(userId, mate.songId, value);
+      }
     } catch (error) {
       if (error instanceof UnknownSongError) return void (await answer(t.expired));
       throw error;

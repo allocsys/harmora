@@ -438,6 +438,29 @@ test("emerging radar deals only songs with a known low popularity", async () => 
   assert.deepEqual(songs.map((s) => s.track.title), ["Quiet"]);
 });
 
+test("album mode deals one card per album, with its other songs as mates", async () => {
+  const provider: Provider = {
+    id: "albums",
+    artistTopTracks: async () => [
+      { ...t("Band", "One"), album: "Record" },
+      { ...t("Band", "Two"), album: "Record" },
+      { ...t("Band", "Three"), album: "Record" },
+      { ...t("Band", "Four"), album: "Record" },
+      { ...t("Band", "Lone Single"), album: "Lone Single" },
+      t("Band", "No Album"),
+    ],
+  };
+  const { engine } = setup(provider);
+  const { userId } = await engine.createProfile({ favoriteArtists: ["Band"] });
+  const { songs } = await engine.recommend(userId, { count: 8, albums: true });
+  assert.equal(songs.length, 1);
+  assert.equal(songs[0]!.track.album, "Record");
+  assert.equal(songs[0]!.albumMates?.length, 2);
+  assert.ok(songs[0]!.albumMates!.every((mate) => mate.track.album === "Record" && mate.songId !== songs[0]!.songId));
+  // The mates were saved as shown, so they can be rated.
+  await engine.recordRating(userId, songs[0]!.albumMates![0]!.songId, 5);
+});
+
 test("songs from the chosen decades rank higher", async () => {
   const provider: Provider = {
     id: "years",
