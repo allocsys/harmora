@@ -126,6 +126,15 @@ export class PostgresUserStore implements UserStore {
     );
   }
 
+  async listSeenSongs(userId: UserId, since: number): Promise<readonly StoredSong[]> {
+    const rows = await this.#rows(
+      `SELECT song_id, track, kind FROM harmora_songs
+       WHERE user_id = $1 AND seen_at >= to_timestamp($2::double precision / 1000)`,
+      [userId, Math.max(0, since)],
+    );
+    return rows.map((row) => ({ songId: row.song_id as string, track: row.track as StoredSong["track"], ...groupOf(row.kind) }));
+  }
+
   async getSong(userId: UserId, songId: string): Promise<StoredSong | undefined> {
     const [row] = await this.#rows(`SELECT track, kind FROM harmora_songs WHERE user_id = $1 AND song_id = $2`, [
       userId,

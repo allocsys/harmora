@@ -54,6 +54,23 @@ test(`${kind}: remembers why a song was picked, and copes with songs saved witho
   assert.deepEqual((await store.listRatings("u1")).map((r) => r.group), ["proxy", undefined]);
 });
 
+test(`${kind}: lists the songs shown since a time, rated or not`, async () => {
+  const store = await create();
+  await store.createUser(profile("u1"));
+  const before = Date.now() - 1000;
+  assert.deepEqual(await store.listSeenSongs("u1", before), []);
+  await store.saveSongs("u1", [
+    { songId: "a", track, group: "proxy" },
+    { songId: "b", track },
+  ]);
+  await store.saveRating("u1", { songId: "a", track, value: 4, ratedAt: 1, group: "proxy" });
+  const seen = await store.listSeenSongs("u1", before);
+  assert.deepEqual(seen.map((s) => s.songId).sort(), ["a", "b"]);
+  assert.equal(seen.find((s) => s.songId === "a")?.group, "proxy");
+  assert.deepEqual(await store.listSeenSongs("u1", Date.now() + 60_000), []);
+  assert.deepEqual(await store.listSeenSongs("nobody", before), []);
+});
+
 test(`${kind}: session state round-trips, replaces and deletes`, async () => {
   const store = await create();
   await store.createUser(profile("u1"));

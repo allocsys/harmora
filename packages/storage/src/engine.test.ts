@@ -818,3 +818,49 @@ test("with no plain title, one version is kept; and a version of a rated song is
   const third = await engine.recommend(named.userId, { count: 8 });
   assert.ok(!third.songs.some((s) => s.track.title.startsWith("Sorrow")));
 });
+
+const catalogue: Provider = {
+  id: "catalogue",
+  artistTopTracks: async (artist) => [1, 2, 3, 4, 5, 6].map((n) => t(artist, `Song ${n}`)),
+};
+
+function clocked(seenDays?: number) {
+  let clock = 1_000_000;
+  const registry = new ProviderRegistry();
+  registry.register(catalogue);
+  const store = new InMemoryUserStore({ now: () => clock });
+  const engine = new RecommendationEngine({ registry, store, random: () => 0, now: () => clock, ...(seenDays === undefined ? {} : { seenDays }) });
+  return { engine, advance: (days: number) => void (clock += days * 86_400_000) };
+}
+
+test("songs shown but not rated stay out for seven days, then may return", async () => {
+  const { engine, advance } = clocked();
+  const { userId } = await engine.createProfile({ favoriteArtists: ["Pink", "Floyd"] });
+  const titles = (songs: readonly { track: { title: string; artist: string } }[]) => songs.map((s) => `${s.track.artist}/${s.track.title}`);
+  const first = titles((await engine.recommend(userId, { count: 4 })).songs);
+  const second = titles((await engine.recommend(userId, { count: 4 })).songs);
+  assert.equal(first.filter((x) => second.includes(x)).length, 0, "nothing shown twice in a row");
+
+  advance(8);
+  const later = titles((await engine.recommend(userId, { count: 12 })).songs);
+  assert.ok(first.some((x) => later.includes(x)), "after a week the first batch is eligible again");
+});
+
+test("when little is left, shown songs fill the batch instead of leaving it short; seenDays 0 turns it off", async () => {
+  const { engine } = clocked();
+  const { userId } = await engine.createProfile({ favoriteArtists: ["Pink"] });
+  // One artist gives 6 songs, at most 2 per batch... so ask for a batch the catalogue can't fill fresh.
+  const a = await engine.recommend(userId, { count: 6 });
+  const b = await engine.recommend(userId, { count: 6 });
+  assert.ok(b.songs.length >= a.songs.length, "repeats top the batch up");
+  const fresh = b.songs.filter((s) => !a.songs.some((x) => x.songId === s.songId));
+  assert.ok(fresh.length <= b.songs.length);
+
+  const off = clocked(0);
+  const profile = await off.engine.createProfile({ favoriteArtists: ["Pink", "Floyd"] });
+  const one = await off.engine.recommend(profile.userId, { count: 4 });
+  const two = await off.engine.recommend(profile.userId, { count: 4 });
+  assert.deepEqual(two.songs.map((s) => s.songId), one.songs.map((s) => s.songId));
+
+  await assert.rejects(off.engine.recommend(profile.userId, { count: 4, seenDays: -1 }), RangeError);
+});
