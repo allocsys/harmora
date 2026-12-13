@@ -709,7 +709,7 @@ test("a battle survives a restart, previews beat search links, neither crowns no
 });
 
 /** A bot whose catalogue has one song per tag, each with a preview flag and a fresh link on request. */
-function battleBot(options: { failEdit?: () => boolean; freshPreview?: () => string | undefined } = {}) {
+function battleBot(options: { failEdit?: () => boolean; freshPreview?: () => string | Promise<string | undefined> | undefined } = {}) {
   const registry = new ProviderRegistry();
   registry.register({
     id: "tags",
@@ -767,8 +767,9 @@ test("a preview button asks for a fresh link and sends the audio; without one it
   assert.equal(audio[0]!.audio, "https://prev.example/fresh.mp3");
   assert.equal(audio[0]!.chat_id, 7);
 
+  // The other song has no fresh link to give.
   fresh = undefined;
-  await bot.press(button.callback_data, bot.lastCardId());
+  await bot.press(bot.rows()[0][1].callback_data, bot.lastCardId());
   assert.equal(bot.sent.filter((s) => s.method === "sendAudio").length, 1);
   assert.match(bot.answers().at(-1)!.text, /No preview/);
   // A song nobody was shown is just expired.
@@ -827,4 +828,28 @@ test("a restored bracket must still have a pair to play", () => {
   assert.equal(asBattle({ ...saved, queue: saved.queue.slice(0, 3) }), undefined);
   assert.equal(asBattle({ ...saved, played: saved.matches }), undefined);
   assert.equal(asBattle({ ...saved, over: true }), undefined);
+});
+
+test("preview taps are limited: one lookup at a time, a few a minute, repeats reuse the link", async () => {
+  let lookups = 0;
+  const bot = battleBot({
+    freshPreview: () => (lookups++, new Promise((resolve) => setTimeout(() => resolve(`https://prev.example/${lookups}.mp3`), 20))),
+  });
+  await bot.say("/battle");
+  const card = bot.lastCardId();
+  const data = bot.rows()[0][0].callback_data;
+  const audio = () => bot.sent.filter((s) => s.method === "sendAudio");
+  const slowed = () => bot.answers().filter((a) => /One preview at a time/.test(a.text ?? ""));
+
+  // Fifty taps at once: one lookup, one audio, the rest told to slow down.
+  await Promise.all(Array.from({ length: 50 }, () => bot.press(data, card)));
+  assert.equal(lookups, 1);
+  assert.equal(audio().length, 1);
+  assert.equal(slowed().length, 49);
+
+  // Taps one after another reuse the link, and stop at the per-minute limit (10 in all).
+  for (let i = 0; i < 12; i++) await bot.press(data, card);
+  assert.equal(lookups, 1);
+  assert.equal(audio().length, 10);
+  assert.equal(slowed().length, 49 + 3);
 });

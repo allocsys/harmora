@@ -19,6 +19,11 @@ const MAX_DECKS = 500;
 /** Searches one person may start per window: each costs many data-source requests. */
 const MAX_SEARCHES = 10;
 const SEARCH_WINDOW_MS = 60_000;
+/** Previews one person may ask for per window: each is a data-source request and a message in the chat. */
+const MAX_PREVIEWS = 10;
+const PREVIEW_WINDOW_MS = 60_000;
+/** A fresh link is reused this long, well inside its lifetime of minutes. */
+const PREVIEW_REUSE_MS = 60_000;
 const MAX_ARTISTS = 50;
 /** The same cap the menu uses for liked songs. */
 const MAX_SONGS = 100;
@@ -158,6 +163,11 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
   /** People whose next typed message answers "what is wrong?". In memory only. */
   const awaitingNote = new Set<number>();
   const searches = new Map<number, number[]>();
+  /** People with a preview lookup under way, and when each asked recently. */
+  const previewing = new Set<number>();
+  const previewAsks = new Map<number, number[]>();
+  /** Fresh preview links by person and song, so repeated taps cost nothing. */
+  const freshPreviews = new Map<string, { at: number; url: string; title: string; artist: string }>();
   /** Running battles by message. In memory only. */
   const battles = new Map<string, Battle>();
   /** Artist names waiting for "did you mean?", by person and name. In memory only. */
@@ -421,23 +431,43 @@ export function createBot({ api, engine, store, log = console.error, fetch: doFe
     const userId = await store.findUserByAccount(PLATFORM, String(query.from.id));
     const answer = (text?: string) => api("answerCallbackQuery", { callback_query_id: query.id, ...(text ? { text } : {}) });
     if (chatId === undefined || userId === undefined) return void (await answer(t.expired));
-    // Looking the link up can take a moment; the person's other taps needn't wait.
-    release();
-    let preview;
+    // One lookup at a time and a few a minute, whatever the song: each one is a
+    // request to the data source, which everyone shares, and a message in the chat.
+    const now = Date.now();
+    const recent = (previewAsks.get(query.from.id) ?? []).filter((at) => now - at < PREVIEW_WINDOW_MS);
+    if (previewing.has(query.from.id) || recent.length >= MAX_PREVIEWS) return void (await answer(t.slowDown));
+    previewAsks.set(query.from.id, [...recent, now]);
+    previewing.add(query.from.id);
     try {
-      preview = await engine.previewFor(userId, id);
-    } catch (error) {
-      if (!(error instanceof UnknownSongError)) throw error;
-      return void (await answer(t.expired));
-    }
-    if (preview === undefined) return void (await answer(t.noPreview));
-    await answer();
-    try {
-      await api("sendAudio", { chat_id: chatId, audio: preview.url, title: preview.title, performer: preview.artist });
-    } catch (error) {
-      // If Telegram can't fetch it, the link itself still works for a few minutes.
-      log(`preview: ${error instanceof Error ? error.message : String(error)}`);
-      await send(chatId, `${preview.title} — ${preview.artist}\n${preview.url}`);
+      // Looking the link up can take a moment; the person's other taps needn't wait.
+      release();
+      const key = `${userId}:${id}`;
+      let preview = freshPreviews.get(key);
+      if (preview === undefined || now - preview.at >= PREVIEW_REUSE_MS) {
+        freshPreviews.delete(key);
+        try {
+          const found = await engine.previewFor(userId, id);
+          preview = found && { ...found, at: Date.now() };
+        } catch (error) {
+          if (!(error instanceof UnknownSongError)) throw error;
+          return void (await answer(t.expired));
+        }
+        if (preview !== undefined) {
+          if (freshPreviews.size >= MAX_DECKS) freshPreviews.delete(freshPreviews.keys().next().value!);
+          freshPreviews.set(key, preview);
+        }
+      }
+      if (preview === undefined) return void (await answer(t.noPreview));
+      await answer();
+      try {
+        await api("sendAudio", { chat_id: chatId, audio: preview.url, title: preview.title, performer: preview.artist });
+      } catch (error) {
+        // If Telegram can't fetch it, the link itself still works for a few minutes.
+        log(`preview: ${error instanceof Error ? error.message : String(error)}`);
+        await send(chatId, `${preview.title} — ${preview.artist}\n${preview.url}`);
+      }
+    } finally {
+      previewing.delete(query.from.id);
     }
   }
 
