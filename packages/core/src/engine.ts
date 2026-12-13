@@ -257,10 +257,29 @@ function decadeStart(value: number): number {
   return value;
 }
 
-/** Songs in a language the listener didn't pick are out. Unknown languages stay, since most songs lack one. */
+/** Writing systems that narrow down what a song is sung in, with the languages each can be. */
+const SCRIPT_LANGUAGES: readonly (readonly [RegExp, readonly string[]])[] = [
+  [PERSO_ARABIC, ["fa", "ar"]],
+  [/\p{Script=Hangul}/u, ["ko"]],
+  [/[\p{Script=Hiragana}\p{Script=Katakana}]/u, ["ja"]],
+  [/\p{Script=Han}/u, ["ja", "zh"]],
+  [/\p{Script=Devanagari}/u, ["hi"]],
+  [/\p{Script=Cyrillic}/u, ["ru", "uk"]],
+  [/\p{Script=Greek}/u, ["el"]],
+  [/\p{Script=Hebrew}/u, ["he"]],
+  [/\p{Script=Thai}/u, ["th"]],
+];
+
+/**
+ * Songs in a language the listener didn't pick are out. Most songs don't state one, so their
+ * writing system stands in; Latin script could be any of many languages and stays.
+ */
 function languageAllowed(track: Track, languages: readonly string[]): boolean {
   if (track.language !== undefined) return languages.includes(track.language);
-  return PERSO_ARABIC.test(`${track.artist} ${track.title}`) ? languages.includes("fa") : true;
+  const name = `${track.artist} ${track.title}`;
+  // The first match decides: Japanese titles mix kana with Han.
+  const script = SCRIPT_LANGUAGES.find(([pattern]) => pattern.test(name));
+  return script === undefined || script[1].some((language) => languages.includes(language));
 }
 
 /** Trims and validates user input into the stored shape. */
