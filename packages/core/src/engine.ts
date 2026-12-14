@@ -6,7 +6,7 @@ import { isVersion, normalizeText, trackKey, workTitle } from "./normalize.ts";
 import type { ProviderFailure, ProviderRegistry, TrackQueryResult } from "./provider.ts";
 import { buildTaste, regionsOf, scoreTrack } from "./scoring.ts";
 import type { SourceKind, Taste } from "./scoring.ts";
-import type { RatingValue, RecommendationGroup, Release, Track, TrackRef, UserId } from "./types.ts";
+import type { Lyrics, RatingValue, RecommendationGroup, Release, Track, TrackRef, UserId } from "./types.ts";
 import type { Adventure, Popularity, ProfileInput, ProxyAnswer, ProxyComplaint, ProxyQuestion, ProxyTrait, SongProblem, StoredRating, UserProfile, UserStore } from "./user.ts";
 
 const PER_SOURCE_LIMIT = 30;
@@ -228,6 +228,15 @@ export interface SongVersions {
   readonly original: Track;
   readonly versions: readonly SongVersion[];
   /** Every source failed, so an empty list says nothing. */
+  readonly failed: boolean;
+}
+
+/** The words of a song the listener was shown. See `lyricsOf`. */
+export interface SongLyrics {
+  readonly track: Track;
+  /** Undefined when no source has them. */
+  readonly lyrics: Lyrics | undefined;
+  /** A source failed and none had them, so "not found" may only be a bad moment. */
   readonly failed: boolean;
 }
 
@@ -1281,6 +1290,14 @@ export class RecommendationEngine {
       .sort((a, b) => Number(b.confirmed) - Number(a.confirmed) || Number(b.crosses) - Number(a.crosses))
       .slice(0, MAX_VERSIONS);
     return { original: song.track, versions, failed: items.length === 0 && failures.length > 0 };
+  }
+
+  /** The words of a song the listener was shown, fetched now and never kept. */
+  async lyricsOf(userId: UserId, id: string): Promise<SongLyrics> {
+    const song = await this.#store.getSong(userId, id);
+    if (song === undefined) throw new UnknownSongError(id);
+    const { lyrics, failed } = await this.#registry.queryLyrics(song.track);
+    return { track: song.track, lyrics, failed };
   }
 
   async setReleaseAlerts(userId: UserId, on: boolean): Promise<void> {
