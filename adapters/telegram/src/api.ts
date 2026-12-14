@@ -25,10 +25,18 @@ export interface CallbackQuery {
   readonly data?: string;
 }
 
+/** Text typed after the bot's name in any chat. */
+export interface InlineQuery {
+  readonly id: string;
+  readonly from: TelegramUser;
+  readonly query: string;
+}
+
 export interface Update {
   readonly update_id: number;
   readonly message?: Message;
   readonly callback_query?: CallbackQuery;
+  readonly inline_query?: InlineQuery;
 }
 
 /** Telegram's button colors; older apps show an unstyled button instead. */

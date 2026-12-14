@@ -45,3 +45,7 @@ The `Dockerfile` runs on any container host. For Render, create a Blueprint from
 ## Workflow
 
 Work on a branch, open a pull request, and merge only when CI is green.
+
+## Inline mode
+
+Type `@HarmoraBot song name` in any chat to share a song card; with nothing typed it lists your liked songs. Turn it on once in @BotFather with `/setinline`.

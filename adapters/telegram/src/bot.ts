@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { OCCASIONS, UnknownSongError, normalizeText } from "@harmora/core";
-import type { Occasion, ProxyLow, ProxyTrait, RecommendOptions, Recommendation, SongProblem, RecommendationEngine, UserProfile, UserStore, RatingValue } from "@harmora/core";
-import type { Button, CallbackQuery, Message, TelegramApi, TelegramUser, Update } from "./api.ts";
+import type { TrackRef, Occasion, ProxyLow, ProxyTrait, RecommendOptions, Recommendation, SongProblem, RecommendationEngine, UserProfile, UserStore, RatingValue } from "@harmora/core";
+import type { Button, CallbackQuery, Message, TelegramApi, TelegramUser, Update, InlineQuery } from "./api.ts";
 import { BATTLE_SONGS, asBattle, battleView, createBattle, playMatch } from "./battle.ts";
 import type { Battle } from "./battle.ts";
 import { asQuiz, createQuiz, guess, nextRound, quizView, scoreOf } from "./quiz.ts";
@@ -10,6 +10,7 @@ import { createFriends } from "./friends.ts";
 import { createMenu, menuButton } from "./menu.ts";
 import { listenBrainzArtists, seedFromAudio, seedFromLink } from "./seed.ts";
 import type { SeedTrack } from "./seed.ts";
+import { inlineResult } from "./inline.ts";
 import { TEXT, askAbout, describeReason } from "./text.ts";
 import type { Lang } from "./text.ts";
 
@@ -44,6 +45,9 @@ const MAX_ARTISTS = 50;
 /** The same cap the menu uses for liked songs. */
 const MAX_SONGS = 100;
 const MAX_NAME_LENGTH = 100;
+const INLINE_RESULTS = 10;
+/** Inline searches per person and minute. */
+const MAX_INLINE_SEARCHES = 20;
 /** Shown for songs without a cover, so every card is a photo and keeps its size. */
 const PLACEHOLDER_COVER = "https://raw.githubusercontent.com/allocsys/harmora/main/adapters/telegram/assets/cover.png";
 
@@ -61,6 +65,8 @@ export interface BotOptions {
   readonly autoPreview?: boolean;
   /** How long a card must stay on a song before its preview is fetched. Default 1000 ms. */
   readonly autoPreviewDelayMs?: number;
+  /** How long typing must pause before an inline search runs. Default 400 ms. */
+  readonly inlineDelayMs?: number;
 }
 
 function langOf(user: TelegramUser): Lang {
@@ -317,6 +323,7 @@ export function createBot({
   fetch: doFetch = globalThis.fetch,
   autoPreview = false,
   autoPreviewDelayMs = 1000,
+  inlineDelayMs = 400,
 }: BotOptions) {
   // Updates from one person run in order, so two messages can't create two profiles.
   const queues = new Map<number, Promise<void>>();
@@ -1419,8 +1426,44 @@ export function createBot({
     }
   }
 
+  const allowInline = createAllowance(MAX_INLINE_SEARCHES, SEARCH_WINDOW_MS);
+  /** The newest inline query of each person still typing. */
+  const typing = new Map<number, string>();
+
+  /** Answers "@bot words" from any chat: a search, or the person's liked songs when empty. */
+  async function onInline({ id, from, query }: InlineQuery): Promise<void> {
+    const words = query.trim().slice(0, MAX_NAME_LENGTH);
+    typing.set(from.id, id);
+    try {
+      let tracks: readonly TrackRef[] = [];
+      if (words === "") {
+        const userId = await store.findUserByAccount("telegram", String(from.id));
+        if (userId !== undefined) tracks = (await engine.likedSongs(userId)).map((song) => song.track);
+      } else {
+        // Every keystroke arrives; only the words left standing are searched.
+        await new Promise((done) => setTimeout(done, inlineDelayMs));
+        if (typing.get(from.id) !== id || !allowInline(from.id)) return;
+        tracks = await engine.searchSongs(words, INLINE_RESULTS);
+      }
+      const lang = langOf(from);
+      await api("answerInlineQuery", {
+        inline_query_id: id,
+        results: tracks.slice(0, INLINE_RESULTS).map((track, i) => inlineResult(track, i, lang)),
+        // Liked songs are private; an empty or failed list must not stick.
+        is_personal: true,
+        cache_time: words === "" || tracks.length === 0 ? 0 : 300,
+      });
+    } catch (error) {
+      log(`inline: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      if (typing.get(from.id) === id) typing.delete(from.id);
+    }
+  }
+
   /** Processes an update; never rejects. */
   return function dispatch(update: Update): Promise<void> {
+    // Outside the person's queue: it must not wait behind a search.
+    if (update.inline_query) return onInline(update.inline_query);
     const key = update.callback_query?.from.id ?? update.message?.from?.id ?? 0;
     let release = () => {};
     const released = new Promise<void>((resolve) => (release = resolve));
