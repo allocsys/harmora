@@ -1,4 +1,4 @@
-import type { RatingFilter, StoredRating, StoredSong, UserId, UserProfile, UserStore } from "@harmora/core";
+import type { RatingFilter, ReleaseAlerts, StoredRating, StoredSong, UserId, UserProfile, UserStore } from "@harmora/core";
 
 interface UserRecord {
   readonly profile: UserProfile;
@@ -7,6 +7,7 @@ interface UserRecord {
   readonly seenAt: Map<string, number>;
   readonly ratings: Map<string, StoredRating>;
   readonly sessions: Map<string, unknown>;
+  releaseAlerts?: ReleaseAlerts;
 }
 
 /** Keeps everything in process memory: for tests and development. Lost on restart. */
@@ -84,6 +85,33 @@ export class InMemoryUserStore implements UserStore {
 
   async deleteSession(userId: UserId, key: string): Promise<void> {
     this.#users.get(userId)?.sessions.delete(key);
+  }
+
+  async startReleaseAlerts(userId: UserId, since: number): Promise<void> {
+    this.#require(userId).releaseAlerts ??= { since, checkedAt: 0, announced: [] };
+  }
+
+  async stopReleaseAlerts(userId: UserId): Promise<void> {
+    delete this.#users.get(userId)?.releaseAlerts;
+  }
+
+  async getReleaseAlerts(userId: UserId): Promise<ReleaseAlerts | undefined> {
+    return structuredClone(this.#users.get(userId)?.releaseAlerts);
+  }
+
+  async updateReleaseAlerts(userId: UserId, changes: { readonly checkedAt?: number; readonly announced?: readonly string[] }): Promise<void> {
+    const record = this.#users.get(userId);
+    if (record?.releaseAlerts) record.releaseAlerts = { ...record.releaseAlerts, ...structuredClone(changes) };
+  }
+
+  async listDueReleaseAlerts(checkedBefore: number, limit: number): Promise<readonly UserId[]> {
+    return [...this.#users]
+      .flatMap(([userId, { releaseAlerts }]) =>
+        releaseAlerts && releaseAlerts.checkedAt < checkedBefore ? [{ userId, checkedAt: releaseAlerts.checkedAt }] : [],
+      )
+      .sort((a, b) => a.checkedAt - b.checkedAt || a.userId.localeCompare(b.userId))
+      .slice(0, limit)
+      .map((due) => due.userId);
   }
 
   async deleteUser(userId: UserId): Promise<void> {
