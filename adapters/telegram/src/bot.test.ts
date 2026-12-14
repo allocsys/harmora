@@ -1878,3 +1878,73 @@ test("a card lists other versions of its song, covers apart from same titles", a
   const text = String(sent.find((s) => s.method === "sendMessage")!.params.text);
   assert.match(text, /Covers[\s\S]*&lt;Cover&gt;[\s\S]*Same title[\s\S]*deezer\.com\/track\/5">Maybe/);
 });
+
+/** A card on screen for one song, with the bot's messages recorded after it. */
+async function lyricsCard(options: {
+  lyrics: { text: string; instrumental: boolean } | undefined | "fail";
+  translate?: (text: string, to: "en" | "fa") => Promise<string | undefined>;
+}) {
+  const sent: { method: string; params: Record<string, any> }[] = [];
+  const registry = new ProviderRegistry();
+  registry.register({
+    ...provider,
+    similarArtists: async () => [],
+    lyrics: async () => {
+      if (options.lyrics === "fail") throw new Error("down");
+      return options.lyrics;
+    },
+  });
+  const store = new InMemoryUserStore();
+  const dispatch = createBot({
+    api: async (method, params = {}) => {
+      sent.push({ method, params });
+      return { message_id: 100 };
+    },
+    engine: new RecommendationEngine({ registry, store, random: () => 0 }),
+    store,
+    log: () => {},
+    ...(options.translate ? { translate: options.translate } : {}),
+  });
+  const from = { id: 7 };
+  const chat = { id: 7, type: "private" };
+  await dispatch({ update_id: 1, message: { message_id: 1, from, chat, text: "/artist Kaveh" } });
+  const card = sent.find((s) => s.method === "sendPhoto")!.params;
+  const button = card.reply_markup.inline_keyboard.flat().find((b: any) => b.callback_data?.startsWith("ly:"));
+  sent.length = 0;
+  await dispatch({ update_id: 2, callback_query: { id: "cb", from, data: button.callback_data, message: { message_id: 100, chat, photo: [{}] } } });
+  return sent.filter((s) => s.method === "sendMessage").map((s) => String(s.params.text));
+}
+
+test("the lyrics button shows Persian lyrics, then Latin letters, then the translation", async () => {
+  const texts = await lyricsCard({
+    lyrics: { text: "دل\nدوست", instrumental: false },
+    translate: async (text, to) => (to === "en" && text === "دل\nدوست" ? "heart\nfriend" : undefined),
+  });
+  assert.equal(texts.length, 3);
+  assert.match(texts[0]!, /دل\nدوست/);
+  assert.match(texts[1]!, /Sing along[\s\S]*del\ndust/);
+  assert.match(texts[2]!, /Translation[\s\S]*heart\nfriend/);
+});
+
+test("lyrics in Latin letters are shown as they are when nothing can translate them", async () => {
+  const texts = await lyricsCard({ lyrics: { text: "la <la>", instrumental: false } });
+  assert.equal(texts.length, 1);
+  assert.match(texts[0]!, /la &lt;la&gt;/);
+});
+
+test("a translation that fails is said so, and the lyrics stay", async () => {
+  const texts = await lyricsCard({
+    lyrics: { text: "la la", instrumental: false },
+    translate: async () => {
+      throw new Error("down");
+    },
+  });
+  assert.equal(texts.length, 2);
+  assert.match(texts[1]!, /translation isn't available/);
+});
+
+test("missing lyrics and a failing source get different answers", async () => {
+  assert.match((await lyricsCard({ lyrics: undefined }))[0]!, /couldn't find the lyrics/);
+  assert.match((await lyricsCard({ lyrics: "fail" }))[0]!, /look up the lyrics just now/);
+  assert.match((await lyricsCard({ lyrics: { text: "", instrumental: true } }))[0]!, /instrumental/);
+});
