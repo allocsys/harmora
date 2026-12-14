@@ -348,7 +348,7 @@ test("low ratings on new artists ask once what is wrong and keep the answer", as
   assert.equal(open.find((b) => b.callback_data === "c:skip")!.style, undefined);
   await press("c:yes");
   assert.doesNotMatch(caption(), /You rated these new songs low/);
-  assert.equal(sent.at(-1)!.params.reply_markup.inline_keyboard.length, 6);
+  assert.equal(sent.at(-1)!.params.reply_markup.inline_keyboard.length, 7);
   await press("r:p4:1");
   assert.doesNotMatch(caption(), /You rated these new songs low/);
   assert.ok(!sent.some((s) => s.method === "sendMessage"));
