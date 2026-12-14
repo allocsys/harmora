@@ -59,6 +59,20 @@ function neverSent(error: unknown): boolean {
   return typeof cause?.code === "string" && NOT_SENT.has(cause.code);
 }
 
+/** JSON, or a multipart form when a parameter is a file to upload. */
+function encode(params: Record<string, unknown>): { headers?: Record<string, string>; body: string | FormData } {
+  if (!Object.values(params).some((value) => value instanceof Blob)) {
+    return { headers: { "content-type": "application/json" }, body: JSON.stringify(params) };
+  }
+  const form = new FormData();
+  for (const [name, value] of Object.entries(params)) {
+    if (value === undefined) continue;
+    if (value instanceof Blob) form.set(name, value, `${name}.png`);
+    else form.set(name, typeof value === "object" ? JSON.stringify(value) : String(value));
+  }
+  return { body: form };
+}
+
 /** Calls a Bot API method and resolves with its `result`. */
 export type TelegramApi = (method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<unknown>;
 
@@ -77,8 +91,7 @@ export function createTelegramApi(
         // The URL contains the token, so it must never reach an error message.
         response = await doFetch(`${baseUrl}/bot${token}/${method}`, {
           method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(params),
+          ...encode(params),
           signal: AbortSignal.timeout(timeoutMs),
         });
       } catch (error) {

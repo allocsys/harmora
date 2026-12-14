@@ -1075,3 +1075,29 @@ test("an occasion deck deals only its own songs, without teaching its search wor
   assert.ok(songs.every((s) => s.reasons[0]!.kind === "occasion" && s.track.tags.length === 0));
   assert.equal((await store.getSong(userId, songs[0]!.songId))?.group, undefined);
 });
+
+test("the month summary counts the last 30 days and leaves guilty pleasures out", async () => {
+  const day = 86_400_000;
+  const store = new InMemoryUserStore();
+  const engine = new RecommendationEngine({ registry: new ProviderRegistry(), store, now: () => 100 * day });
+  const { userId } = await engine.createProfile({ favoriteArtists: ["Fav"] });
+  assert.equal(await engine.monthly(userId), undefined);
+
+  const rate = (id: string, artist: string, value: 1 | 4 | 5, ratedAt: number, guilty = false) =>
+    store.saveRating(userId, { songId: id, track: t(artist, id, ["pop"]), value, ratedAt, guilty });
+  await rate("old", "Before", 5, 10 * day);
+  await rate("secret", "Hidden", 5, 90 * day, true);
+  await rate("a", "Fav", 4, 90 * day);
+  await rate("b", "New", 5, 91 * day);
+  await rate("c", "New", 4, 92 * day);
+  await rate("d", "Before", 4, 93 * day);
+  await rate("e", "Meh", 1, 94 * day);
+
+  const summary = (await engine.monthly(userId))!;
+  assert.equal(summary.rated, 5);
+  assert.equal(summary.liked, 4);
+  assert.equal(summary.newArtists, 1);
+  assert.deepEqual(summary.artists[0], { name: "New", songs: 2 });
+  assert.deepEqual(summary.styles, ["pop"]);
+  assert.equal(summary.songs[0]!.title, "b");
+});

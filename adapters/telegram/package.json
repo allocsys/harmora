@@ -12,7 +12,9 @@
     "@harmora/core": "workspace:*",
     "@harmora/providers": "workspace:*",
     "@harmora/storage": "workspace:*",
-    "pg": "^8.23.1"
+    "@resvg/resvg-js": "^2.6.2",
+    "pg": "^8.23.1",
+    "vazirmatn": "^33.0.3"
   },
   "devDependencies": {
     "@types/pg": "^8.23.1"
