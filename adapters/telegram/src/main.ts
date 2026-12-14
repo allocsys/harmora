@@ -14,6 +14,7 @@ import { InMemoryUserStore, PostgresArtistInfoStore, PostgresUserStore } from "@
 import pg from "pg";
 import { createTelegramApi } from "./api.ts";
 import type { Update } from "./api.ts";
+import { createReleaseAlerts } from "./alerts.ts";
 import { createBot } from "./bot.ts";
 import { WEBHOOK_PATH, createHttpServer } from "./server.ts";
 
@@ -54,9 +55,10 @@ const stored = artistInfo ? withStoredArtistInfo(musicBrainz, artistInfo) : musi
 registry.register(withCache(stored, { ttlByCapability: { artistInfo: 24 * 60 * 60 * 1000 } }));
 
 const api = createTelegramApi(token, env("TELEGRAM_API_URL"));
+const engine = new RecommendationEngine({ registry, store });
 const dispatch = createBot({
   api,
-  engine: new RecommendationEngine({ registry, store }),
+  engine,
   store,
   fetch: quotaFetch(globalThis.fetch, deezerQuota, "deezer.com"),
   // Off unless asked for: every card looked at costs the data source a preview lookup.
@@ -70,9 +72,12 @@ const server = createHttpServer({ secret, onUpdate: (update) => void dispatch(up
 server.listen(port, () => console.log(`listening on ${port} (${publicUrl ? "webhook" : "polling"} mode)`));
 
 const stop = new AbortController();
+// Listeners who asked for new-release alerts are looked at in small rounds, about once a day each.
+const stopAlerts = createReleaseAlerts({ api, engine, store, log: (line) => console.error(line) }).start();
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {
     stop.abort();
+    stopAlerts();
     server.close();
     // Give replies in flight a moment before exiting.
     setTimeout(() => process.exit(0), 3000).unref();
