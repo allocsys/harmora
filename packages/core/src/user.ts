@@ -149,4 +149,6 @@ export interface UserStore {
   /** Links a platform account (e.g. "telegram", "12345") to a user. */
   linkAccount(userId: UserId, platform: string, accountId: string): Promise<void>;
   findUserByAccount(platform: string, accountId: string): Promise<UserId | undefined>;
+  /** The id of the user's account on a platform (e.g. their Telegram chat), if linked. */
+  findAccount(userId: UserId, platform: string): Promise<string | undefined>;
 }

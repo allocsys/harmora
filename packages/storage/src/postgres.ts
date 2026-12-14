@@ -259,6 +259,14 @@ export class PostgresUserStore implements UserStore {
     return row?.user_id as string | undefined;
   }
 
+  async findAccount(userId: UserId, platform: string): Promise<string | undefined> {
+    const [row] = await this.#rows(
+      `SELECT account_id FROM harmora_accounts WHERE user_id = $1 AND platform = $2 ORDER BY account_id LIMIT 1`,
+      [userId, platform],
+    );
+    return row?.account_id as string | undefined;
+  }
+
   async #rows(text: string, values: unknown[]): Promise<Row[]> {
     return (await this.#db.query(text, values)).rows as Row[];
   }
