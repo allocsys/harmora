@@ -157,3 +157,24 @@ test("when too many calls already wait for a quota slot, the next fails at once"
   for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
   assert.equal(refused, 5);
 });
+
+test("artistReleases lists dated albums, singles and EPs newest first, skipping compilations", async () => {
+  const { provider } = make({
+    "/search/artist": artists,
+    "/artist/2/albums": {
+      data: [
+        { id: 1, title: "Old", release_date: "2019-01-02", record_type: "album", cover_big: "c1" },
+        { id: 2, title: "Hits", release_date: "2024-03-01", record_type: "compile" },
+        { id: 3, title: "Fresh", release_date: "2026-12-01", record_type: "single", explicit_lyrics: false },
+        { id: 4, title: "Undated", release_date: "0000-00-00", record_type: "album" },
+        { id: 5, title: "Mini", release_date: "2022-06-30", record_type: "ep" },
+      ],
+    },
+  });
+  const found = await need(provider.artistReleases)("Ebi", 2);
+  assert.deepEqual(found, [
+    { artist: "Ebi", title: "Fresh", releasedOn: "2026-12-01", kind: "single", explicit: false, externalIds: { deezer: "3" } },
+    { artist: "Ebi", title: "Mini", releasedOn: "2022-06-30", kind: "ep", externalIds: { deezer: "5" } },
+  ]);
+  assert.deepEqual(await need(provider.artistReleases)("nobody", 5), []);
+});

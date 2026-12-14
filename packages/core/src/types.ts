@@ -70,3 +70,19 @@ export interface ArtistInfo {
  * `wildcard` comes from a tag, mood or chart.
  */
 export type RecommendationGroup = "favorite" | "proxy" | "wildcard";
+
+/** What kind of release it is, when the provider says. */
+export type ReleaseKind = "album" | "single" | "ep";
+
+/** An album, single or EP by an artist, as providers report it. */
+export interface Release {
+  readonly artist: string;
+  readonly title: string;
+  readonly kind?: ReleaseKind;
+  /** Day of release, as YYYY-MM-DD. */
+  readonly releasedOn: string;
+  readonly artworkUrl?: string;
+  readonly explicit?: boolean;
+  /** Identifiers in external systems, keyed by system, e.g. { deezer: "..." }. */
+  readonly externalIds: Readonly<Record<string, string>>;
+}

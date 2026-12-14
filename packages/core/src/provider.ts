@@ -1,5 +1,5 @@
 import { normalizeText, trackKey } from "./normalize.ts";
-import type { Artist, ArtistInfo, Track, TrackRef } from "./types.ts";
+import type { Artist, ArtistInfo, Release, Track, TrackRef } from "./types.ts";
 
 /**
  * A music data source plugin. Every capability is optional: a provider
@@ -14,6 +14,8 @@ export interface Provider {
   artistTopTracks?(artist: string, limit: number): Promise<readonly Track[]>;
   /** Origin, aliases and tags for the best match of `artist`, or undefined if unknown. */
   artistInfo?(artist: string): Promise<ArtistInfo | undefined>;
+  /** The artist's albums, singles and EPs, newest first. Only releases led by the artist count. */
+  artistReleases?(artist: string, limit: number): Promise<readonly Release[]>;
   tagsForTrack?(track: TrackRef): Promise<readonly string[]>;
   tracksByTag?(tag: string, limit: number): Promise<readonly Track[]>;
   /** `country` is an ISO 3166-1 alpha-2 code. */
@@ -250,6 +252,21 @@ export class ProviderRegistry {
       }
     }
     return undefined;
+  }
+
+  /** An artist's releases from all providers, deduped by title, newest first. */
+  async queryArtistReleases(artist: string, limit: number): Promise<ListQueryResult<Release>> {
+    const result = await this.#queryList(
+      (p) => p.artistReleases?.(artist, limit),
+      (r) => normalizeText(r.title),
+      (a, b) => ({
+        ...a,
+        ...(a.kind === undefined && b.kind !== undefined ? { kind: b.kind } : {}),
+        ...(a.artworkUrl === undefined && b.artworkUrl !== undefined ? { artworkUrl: b.artworkUrl } : {}),
+        externalIds: { ...b.externalIds, ...a.externalIds },
+      }),
+    );
+    return { ...result, items: [...result.items].sort((a, b) => b.releasedOn.localeCompare(a.releasedOn)) };
   }
 
   /** Tags for a track from all providers, deduped, best providers first. */

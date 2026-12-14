@@ -6,7 +6,7 @@ import { isVersion, normalizeText, trackKey, workTitle } from "./normalize.ts";
 import type { ProviderFailure, ProviderRegistry, TrackQueryResult } from "./provider.ts";
 import { buildTaste, regionsOf, scoreTrack } from "./scoring.ts";
 import type { SourceKind, Taste } from "./scoring.ts";
-import type { RatingValue, RecommendationGroup, Track, TrackRef, UserId } from "./types.ts";
+import type { RatingValue, RecommendationGroup, Release, Track, TrackRef, UserId } from "./types.ts";
 import type { Adventure, Popularity, ProfileInput, ProxyAnswer, ProxyComplaint, ProxyQuestion, ProxyTrait, SongProblem, StoredRating, UserProfile, UserStore } from "./user.ts";
 
 const PER_SOURCE_LIMIT = 30;
@@ -57,6 +57,10 @@ const MONTH_DAYS = 30;
 const MIN_MONTH_RATINGS = 5;
 const DAY_MS = 86_400_000;
 const MAX_REMEMBERED_UNTAGGED = 500;
+/** Artists checked for new releases, favorites first, and how many are asked about at once. */
+const MAX_RELEASE_ARTISTS = 20;
+const RELEASE_LOOKUPS_AT_ONCE = 4;
+const RELEASES_PER_ARTIST = 10;
 
 const MOOD_TAGS: Readonly<Record<string, readonly string[]>> = {
   happy: ["happy", "upbeat"],
@@ -201,6 +205,14 @@ export interface MonthlySummary {
   readonly styles: readonly string[];
   /** Their best-rated songs, newest first among equals. */
   readonly songs: readonly Track[];
+}
+
+/** Fresh releases by artists the listener likes. See `newReleases`. */
+export interface NewReleases {
+  /** Newest first. */
+  readonly releases: readonly Release[];
+  /** Artists whose releases could not be looked up this time. */
+  readonly failed: number;
 }
 
 /** How close the bot's star guesses were. See `scoreGuess`. */
@@ -1184,6 +1196,42 @@ export class RecommendationEngine {
         .map((s) => s.name),
       songs: liked.slice(0, 4).map((r) => r.track),
     };
+  }
+
+  /**
+   * Albums, singles and EPs released since `since` (epoch milliseconds, whole days in UTC) by the
+   * listener's favorite artists, then by the artists their ratings show they like (at most 20
+   * artists, avoided ones never). Releases dated in the future are left out. Nothing is stored:
+   * the caller remembers what it has already told the listener.
+   */
+  async newReleases(userId: UserId, since: number): Promise<NewReleases> {
+    const profile = await this.#profile(userId);
+    const avoided = new Set(profile.avoidArtists.map(normalizeText));
+    const names = new Map<string, string>();
+    for (const name of [...profile.favoriteArtists, ...(await this.inferredTaste(userId, MAX_RELEASE_ARTISTS)).artists.map((a) => a.name)]) {
+      const key = normalizeText(name);
+      if (key !== "" && !avoided.has(key) && !names.has(key)) names.set(key, name);
+    }
+    const artists = [...names.values()].slice(0, MAX_RELEASE_ARTISTS);
+    const from = new Date(since).toISOString().slice(0, 10);
+    const until = new Date(this.#now()).toISOString().slice(0, 10);
+    const found = new Map<string, Release>();
+    let failed = 0;
+    for (let i = 0; i < artists.length; i += RELEASE_LOOKUPS_AT_ONCE) {
+      const results = await Promise.all(
+        artists.slice(i, i + RELEASE_LOOKUPS_AT_ONCE).map((artist) => this.#registry.queryArtistReleases(artist, RELEASES_PER_ARTIST)),
+      );
+      for (const result of results) {
+        // A lookup that every source failed counts as failed; one source out of several doesn't.
+        if (result.items.length === 0 && result.failures.length > 0) failed++;
+        for (const release of result.items) {
+          if (release.releasedOn < from || release.releasedOn > until) continue;
+          const key = `${normalizeText(release.artist)}|${normalizeText(release.title)}`;
+          if (!found.has(key)) found.set(key, release);
+        }
+      }
+    }
+    return { releases: [...found.values()].sort((a, b) => b.releasedOn.localeCompare(a.releasedOn)), failed };
   }
 
   async tasteBreadth(userId: UserId): Promise<TasteBreadth | undefined> {
