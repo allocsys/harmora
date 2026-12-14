@@ -4,6 +4,8 @@ import type { ProxyLow, ProxyTrait, RecommendOptions, Recommendation, SongProble
 import type { Button, CallbackQuery, Message, TelegramApi, TelegramUser, Update } from "./api.ts";
 import { BATTLE_SONGS, asBattle, battleView, createBattle, playMatch } from "./battle.ts";
 import type { Battle } from "./battle.ts";
+import { asQuiz, createQuiz, guess, nextRound, quizView, scoreOf } from "./quiz.ts";
+import type { Quiz } from "./quiz.ts";
 import { createMenu, menuButton } from "./menu.ts";
 import { listenBrainzArtists, seedFromAudio, seedFromLink } from "./seed.ts";
 import type { SeedTrack } from "./seed.ts";
@@ -16,6 +18,9 @@ const CALIBRATION_SONGS = 5;
 /** A blind set is short; more are asked for because only songs with a preview can be judged unseen. */
 const BLIND_SONGS = 5;
 const BLIND_CANDIDATES = 12;
+/** Songs fetched for one guessing game. */
+const QUIZ_SONGS = 12;
+const QUIZ_SESSION = "song-quiz";
 /** Names from one message that are checked against the catalogues. */
 const MAX_CHECKED_NAMES = 5;
 const MAX_DECKS = 500;
@@ -140,7 +145,7 @@ function question({ lows, total, trait }: Asking, lang: Lang): { text: string; b
 }
 
 /** What a search is for: a batch of suggestions, a taste check, a "this or that" battle, or a blind set. */
-type SearchKind = "batch" | "calibrate" | "battle" | "blind" | "rediscover";
+type SearchKind = "batch" | "calibrate" | "battle" | "blind" | "rediscover" | "quiz";
 
 /** One batch of suggestions, browsed inside a single message. */
 interface Deck {
@@ -534,8 +539,8 @@ export function createBot({
   async function search(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId: number | undefined, kind: SearchKind, only: Pick<RecommendOptions, "moodOnly" | "like" | "chart" | "emerging" | "albums" | "artist">): Promise<void> {
     const lang = langOf(user);
     const calibrating = kind === "calibrate";
-    // Taste checks, battles and blind sets are how a brand-new listener can start, profile or not.
-    let exploring = kind === "calibrate" || kind === "battle";
+    // Taste checks, games and blind sets are how a brand-new listener can start, profile or not.
+    let exploring = kind === "calibrate" || kind === "battle" || kind === "quiz";
     // Looking around a country needs nothing about the listener either.
     const touring = only.chart !== undefined || only.artist !== undefined;
     const profile = exploring || touring || kind === "blind" ? await ensureProfile(user) : await findProfile(user);
@@ -558,7 +563,9 @@ export function createBot({
     const retry = {
       inline_keyboard: [
         [
-          kind === "battle"
+          kind === "quiz"
+            ? { text: TEXT[lang].quizButton, callback_data: "guess" }
+            : kind === "battle"
             ? { text: TEXT[lang].battleButton, callback_data: "battle" }
             : kind === "calibrate"
               ? { text: TEXT[lang].calibrateButton, callback_data: "cal" }
@@ -589,7 +596,9 @@ export function createBot({
                   ? BLIND_CANDIDATES
                   : calibrating
                     ? CALIBRATION_SONGS
-                    : kind === "battle"
+                    : kind === "quiz"
+                      ? QUIZ_SONGS
+                      : kind === "battle"
                       ? BATTLE_SONGS
                       : SONGS_PER_REQUEST,
               ...(exploring ? { calibration: true } : {}),
@@ -617,13 +626,17 @@ export function createBot({
       log(`${failure.providerId}: ${error instanceof Error ? error.message : String(error)}`);
     }
     const battle = kind === "battle" ? createBattle(songs, lang) : undefined;
-    if (songs.length === 0 || (kind === "battle" && !battle)) {
+    const score = kind === "quiz" ? scoreOf(await store.getSession(profile.userId, QUIZ_SESSION)) : undefined;
+    const quiz = score && createQuiz(songs, { lang, chatId, messageId, ...score });
+    if (songs.length === 0 || (kind === "battle" && !battle) || (kind === "quiz" && !quiz)) {
       const text =
         kind === "rediscover" ? TEXT[lang].rediscoverNone : failures.length > 0 ? TEXT[lang].trouble : TEXT[lang].nothing;
       return void (await (cardId === undefined
         ? edit("editMessageText", chatId, messageId, { text, reply_markup: retry })
         : edit("editMessageCaption", chatId, messageId, { caption: text, reply_markup: retry })));
     }
+    // The searching text becomes the question; the clip arrives under it.
+    if (quiz) return askQuiz(profile.userId, quiz);
     if (battle) {
       // A battle is a photo card like the rest; the searching text goes away.
       const view = battleView(battle);
@@ -681,6 +694,85 @@ export function createBot({
     await api("deleteMessage", { chat_id: chatId, message_id: messageId }).catch(() => {});
     dropOthers(chatId, `${chatId}:${sent.message_id}`);
     syncAudio(chatId, sent.message_id, deck);
+  }
+
+  /** Sends the round's clip with nothing that names it. Returns a note for the card if it couldn't. */
+  async function playClip(userId: string, quiz: Quiz): Promise<string | undefined> {
+    const t = TEXT[quiz.lang];
+    const { chatId } = quiz;
+    // The same allowance as the Preview button.
+    if (previewing.has(chatId) || !allowPreview(chatId)) return t.slowDown;
+    previewing.add(chatId);
+    try {
+      const found = await lookupPreview(userId, quiz.songs[quiz.answer]!.songId);
+      if (found === undefined) return t.noPreview;
+      let sent: { message_id?: number } | undefined;
+      try {
+        sent = (await api("sendAudio", { chat_id: chatId, audio: found.url, title: t.mystery, performer: "???" })) as { message_id?: number };
+      } catch (error) {
+        log(`preview: ${error instanceof Error ? error.message : String(error)}`);
+        sent = (await send(chatId, `${t.mystery}\n${found.url}`)) as { message_id?: number };
+      }
+      // One clip at a time under a game.
+      const old = quiz.audioId;
+      quiz.audioId = sent?.message_id;
+      if (old !== undefined) await removeAudio(chatId, old);
+      return undefined;
+    } catch (error) {
+      log(`quiz clip: ${error instanceof Error ? error.message : String(error)}`);
+      return t.noPreview;
+    } finally {
+      previewing.delete(chatId);
+    }
+  }
+
+  async function showQuiz(userId: string, quiz: Quiz, note?: string): Promise<void> {
+    await store.saveSession(userId, QUIZ_SESSION, quiz);
+    const view = quizView(quiz, note);
+    await edit("editMessageText", quiz.chatId, quiz.messageId, {
+      text: view.text,
+      reply_markup: { inline_keyboard: view.buttons },
+    });
+  }
+
+  /** Plays the round first, so the game is saved with its clip before any button can be tapped. */
+  async function askQuiz(userId: string, quiz: Quiz): Promise<void> {
+    if (quiz.audioId !== undefined) await removeAudio(quiz.chatId, quiz.audioId);
+    quiz.audioId = undefined;
+    dropOthers(quiz.chatId, "");
+    await showQuiz(userId, quiz, await playClip(userId, quiz));
+  }
+
+  /** One tap in a guessing game. The game lives in the store, so it outlasts a restart. */
+  async function onQuiz(query: CallbackQuery, action: string, round: number, option: number): Promise<void> {
+    const t = TEXT[langOf(query.from)];
+    const chatId = query.message?.chat.id;
+    const messageId = query.message?.message_id;
+    const userId = await store.findUserByAccount(PLATFORM, String(query.from.id));
+    const answer = (text?: string) => api("answerCallbackQuery", { callback_query_id: query.id, ...(text ? { text } : {}) });
+    if (userId === undefined || chatId === undefined || messageId === undefined) return void (await answer(t.quizOver));
+    const quiz = asQuiz(await store.getSession(userId, QUIZ_SESSION), chatId, messageId);
+    if (!quiz) return void (await answer(t.quizOver));
+    await answer();
+    // A button from an earlier round: show where the game is now.
+    if (round !== quiz.round) return showQuiz(userId, quiz);
+    if (action === "a") {
+      if (guess(quiz, option)) await showQuiz(userId, quiz);
+    } else if (action === "n") {
+      if (quiz.picked !== undefined && nextRound(quiz)) await askQuiz(userId, quiz);
+    } else if (action === "p") {
+      const note = await playClip(userId, quiz);
+      await showQuiz(userId, quiz, note);
+    } else {
+      if (quiz.audioId !== undefined) await removeAudio(chatId, quiz.audioId);
+      quiz.audioId = undefined;
+      quiz.stopped = true;
+      await store.saveSession(userId, QUIZ_SESSION, quiz);
+      await edit("editMessageText", chatId, messageId, {
+        text: `${t.quizStopped}\n🔥 ${t.streak} ${quiz.streak} · 🏅 ${t.best} ${quiz.best}`,
+        reply_markup: { inline_keyboard: [[{ text: t.playAgain, callback_data: "guess" }]] },
+      });
+    }
   }
 
   async function showBattle(chatId: number, messageId: number, battle: Battle): Promise<void> {
@@ -947,6 +1039,8 @@ export function createBot({
       await menu.open(chatId, user);
     } else if (command === "battle") {
       await suggest(chatId, user, release, "", undefined, "battle");
+    } else if (command === "guess") {
+      await suggest(chatId, user, release, "", undefined, "quiz");
     } else if (command === "blind") {
       await suggest(chatId, user, release, "", undefined, "blind");
     } else if (command === "suggest") {
@@ -1004,6 +1098,16 @@ export function createBot({
       if (chatId === undefined || messageId === undefined) return;
       return suggest(chatId, query.from, release, "", query.message?.photo ? messageId : undefined, "rediscover");
     }
+
+    // A game is its own message, like a battle.
+    if (data === "guess") {
+      await answer();
+      if (chatId === undefined) return;
+      return suggest(chatId, query.from, release, "", undefined, "quiz");
+    }
+
+    const quizTap = /^g([anpx]):(\d{1,3})(?::([0-3]))?$/.exec(data);
+    if (quizTap) return onQuiz(query, quizTap[1]!, Number(quizTap[2]), Number(quizTap[3]));
 
     if (data === "blind") {
       await answer();

@@ -272,6 +272,7 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
       [{ text: TEXTS[lang].calibrateButton, callback_data: "cal" }],
       [{ text: TEXTS[lang].battleButton, callback_data: "battle" }],
       [{ text: TEXTS[lang].blindButton, callback_data: "blind" }],
+      [{ text: TEXTS[lang].quizButton, callback_data: "guess" }],
       [{ text: TEXT[lang].explore, callback_data: "m:look" }],
       [{ text: TEXT[lang].radarButton, callback_data: "em" }],
       [{ text: TEXT[lang].albumButton, callback_data: "alb" }],
