@@ -133,6 +133,15 @@ export class InMemoryUserStore implements UserStore {
     return this.#accounts.get(JSON.stringify([platform, accountId]));
   }
 
+  async findAccount(userId: UserId, platform: string): Promise<string | undefined> {
+    for (const [key, owner] of this.#accounts) {
+      if (owner !== userId) continue;
+      const [linkedPlatform, accountId] = JSON.parse(key) as [string, string];
+      if (linkedPlatform === platform) return accountId;
+    }
+    return undefined;
+  }
+
   #require(userId: UserId): UserRecord {
     const record = this.#users.get(userId);
     if (record === undefined) throw new Error(`Unknown user: ${userId}`);
