@@ -1340,7 +1340,7 @@ test("the menu's sub-menus cover what the commands did", async () => {
   await say("/menu");
   assert.deepEqual(data(), ["go", "m:md", "m:p", "m:m", "m:o"]);
   await press("m:p");
-  assert.deepEqual(data(), ["cal", "battle", "blind", "m:look", "em", "alb", "m:home"]);
+  assert.deepEqual(data(), ["cal", "battle", "blind", "guess", "m:look", "em", "alb", "m:home"]);
   await press("m:v:0");
   assert.ok(data().includes("m:vadd") && data().includes("m:m"));
   await press("m:vadd");
@@ -1620,4 +1620,70 @@ test("auto preview: starting a new card takes the audio under the old one away",
   await bot.say("/suggest");
   await bot.settle();
   assert.ok(bot.deleted().includes(firstAudio));
+});
+
+test("guess the song plays an unnamed clip, scores a streak and survives a second tap", async () => {
+  const sent: { method: string; params: Record<string, any> }[] = [];
+  const registry = new ProviderRegistry();
+  registry.register({
+    ...provider,
+    artistTopTracks: async (artist) => [
+      { title: `${artist} hit`, artist, tags: [], externalIds: {}, previewUrl: "https://p/x.mp3" },
+    ],
+    similarArtists: async () =>
+      ["Ebi", "Dariush", "Moein", "Hayedeh", "Mahasti"].map((name) => ({ name, tags: [], externalIds: {} })),
+    previewUrl: async () => "https://p/fresh.mp3",
+  });
+  const store = new InMemoryUserStore();
+  let nextId = 100;
+  const dispatch = createBot({
+    api: async (method, params = {}) => {
+      sent.push({ method, params });
+      return { message_id: nextId++ };
+    },
+    engine: new RecommendationEngine({ registry, store, random: () => 0 }),
+    store,
+    log: () => {},
+  });
+  let id = 0;
+  const from = { id: 7 };
+  const chat = { id: 7, type: "private" };
+  const say = (text: string) => dispatch({ update_id: ++id, message: { message_id: id, from, chat, text } });
+  const press = (data: string) =>
+    dispatch({ update_id: ++id, callback_query: { id: "cb", from, data, message: { message_id: quiz.messageId, chat } } });
+  await say("Googoosh");
+  let quiz: any;
+  const load = async () => (quiz = await store.getSession((await store.findUserByAccount("telegram", "7"))!, "song-quiz"));
+
+  sent.length = 0;
+  await say("/guess");
+  await load();
+  const audio = sent.find((s) => s.method === "sendAudio")!;
+  assert.equal(audio.params.performer, "???");
+  const question = sent.findLast((s) => s.method === "editMessageText")!;
+  const rows = question.params.reply_markup.inline_keyboard;
+  assert.equal(rows.length, 5);
+  assert.equal(quiz.options.length, 4);
+
+  const right = quiz.options.indexOf(quiz.answer);
+  await press(`ga:1:${right}`);
+  await press(`ga:1:${(right + 1) % 4}`);
+  await load();
+  assert.deepEqual([quiz.streak, quiz.best], [1, 1]);
+  assert.match(sent.findLast((s) => s.method === "editMessageText")!.params.text, /Correct/);
+
+  sent.length = 0;
+  await press("gn:1");
+  await load();
+  assert.equal(quiz.round, 2);
+  assert.ok(sent.some((s) => s.method === "deleteMessage"));
+  await press(`ga:2:${(quiz.options.indexOf(quiz.answer) + 1) % 4}`);
+  await load();
+  assert.deepEqual([quiz.streak, quiz.best], [0, 1]);
+
+  await press("gx:2");
+  await press("gn:2");
+  assert.match(sent.at(-1)!.params.text, /game is over/);
+  // Nothing was rated.
+  assert.equal((await store.listRatings((await store.findUserByAccount("telegram", "7"))!)).length, 0);
 });
