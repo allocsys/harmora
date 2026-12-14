@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { OCCASIONS, UnknownSongError, normalizeText } from "@harmora/core";
+import { OCCASIONS, UnknownSongError, normalizeText, parseMoodRequest } from "@harmora/core";
 import type { TrackRef, Occasion, ProxyLow, ProxyTrait, RecommendOptions, Recommendation, SongProblem, RecommendationEngine, UserProfile, UserStore, RatingValue } from "@harmora/core";
 import type { Button, CallbackQuery, Message, TelegramApi, TelegramUser, Update, InlineQuery } from "./api.ts";
 import { BATTLE_SONGS, asBattle, battleView, createBattle, playMatch } from "./battle.ts";
@@ -1041,6 +1041,8 @@ export function createBot({
         if (seed) return seedSong(chatId, user, seed);
         return void (await send(chatId, t.seedFailed));
       }
+      const requested = parseMoodRequest(text);
+      if (requested) return suggest(chatId, user, release, requested);
       const names = parseNames(text);
       if (names.length === 0) return;
       await addArtists(chatId, user, names);

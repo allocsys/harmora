@@ -10,6 +10,8 @@ export type {
   TrackCapability,
   TrackQueryResult,
 } from "./provider.ts";
+export { parseMoodRequest } from "./mood-request.ts";
+export type { MoodName } from "./mood-request.ts";
 export { plainArtistKey, resolveArtistKeys } from "./aliases.ts";
 export type { AliasOptions, AliasResolution, ArtistKey } from "./aliases.ts";
 export { isVersion, normalizeText, trackKey, workTitle } from "./normalize.ts";
