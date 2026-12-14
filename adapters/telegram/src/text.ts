@@ -5,7 +5,7 @@ export type Lang = "en" | "fa";
 const en = {
   welcome:
     "Hi! I suggest music you might like.\n\nSend me some artists you love, separated by commas.\nExample: Googoosh, Ebi, Coldplay",
-  help: "Everything is in /menu: suggestions, moods, taste games, your music and settings.\n\nYou can also send artist names at any time to add favorites, or paste a song link or forward a song to start from it. Rate songs 1-5 so I learn your taste.",
+  help: "Everything is in /menu: suggestions, moods, taste games, your music and settings.\n\nYou can also send artist names at any time to add favorites, or paste a song link or forward a song to start from it. Rate songs 1-5 so I learn your taste.\n\nSend /translate and a line of lyrics to read it in Latin letters and in English.",
   saved: "Saved ✅",
   suggestButton: "🎵 Suggest songs",
   calibrateButton: "🎯 Quick taste check (5 songs)",
@@ -137,7 +137,7 @@ const en = {
 const fa: typeof en = {
   welcome:
     "سلام! من آهنگ‌هایی پیشنهاد می‌کنم که شاید دوست داشته باشی.\n\nچند خواننده‌ی محبوبت را با ویرگول بنویس.\nمثال: گوگوش، ابی، داریوش",
-  help: "همه چیز در /menu است: پیشنهاد آهنگ، حال‌وهوا، بازی‌های سلیقه، موسیقی تو و تنظیمات.\n\nهر وقت خواستی اسم خواننده بفرست، لینک آهنگ بچسبان یا آهنگی فوروارد کن. با امتیاز ۱ تا ۵ سلیقه‌ات را یاد می‌گیرم.",
+  help: "همه چیز در /menu است: پیشنهاد آهنگ، حال‌وهوا، بازی‌های سلیقه، موسیقی تو و تنظیمات.\n\nهر وقت خواستی اسم خواننده بفرست، لینک آهنگ بچسبان یا آهنگی فوروارد کن. با امتیاز ۱ تا ۵ سلیقه‌ات را یاد می‌گیرم.\n\n/translate و یک خط از متن آهنگ بفرست تا با حروف لاتین و ترجمه‌اش را ببینی.",
   saved: "ذخیره شد ✅",
   suggestButton: "🎵 آهنگ پیشنهاد بده",
   calibrateButton: "🎯 سنجش سریع سلیقه (۵ آهنگ)",
