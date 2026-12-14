@@ -1948,3 +1948,49 @@ test("missing lyrics and a failing source get different answers", async () => {
   assert.match((await lyricsCard({ lyrics: "fail" }))[0]!, /look up the lyrics just now/);
   assert.match((await lyricsCard({ lyrics: { text: "", instrumental: true } }))[0]!, /instrumental/);
 });
+
+/** What the bot says back to one typed message, with an optional translator. */
+async function pasteLine(text: string, translate?: (text: string, to: "en" | "fa") => Promise<string | undefined>) {
+  const sent: { method: string; params: Record<string, any> }[] = [];
+  const registry = new ProviderRegistry();
+  registry.register(provider);
+  const store = new InMemoryUserStore();
+  const dispatch = createBot({
+    api: async (method, params = {}) => {
+      sent.push({ method, params });
+      return { message_id: 100 };
+    },
+    engine: new RecommendationEngine({ registry, store, random: () => 0 }),
+    store,
+    log: () => {},
+    ...(translate ? { translate } : {}),
+  });
+  await dispatch({ update_id: 1, message: { message_id: 1, from: { id: 7 }, chat: { id: 7, type: "private" }, text } });
+  return sent.filter((s) => s.method === "sendMessage").map((s) => String(s.params.text));
+}
+
+test("/translate with a Persian line gives Latin letters, then the translation", async () => {
+  const texts = await pasteLine("/translate دل دوست", async (text, to) => (to === "en" && text === "دل دوست" ? "heart friend" : undefined));
+  assert.equal(texts.length, 2);
+  assert.match(texts[0]!, /Sing along/);
+  assert.doesNotMatch(texts[0]!, /[؀-ۿ]/);
+  assert.match(texts[1]!, /Translation[\s\S]*heart friend/);
+});
+
+test("/translate without a line explains how to use it", async () => {
+  const texts = await pasteLine("/translate");
+  assert.equal(texts.length, 1);
+  assert.match(texts[0]!, /Send \/translate and a line/);
+});
+
+test("/translate on a Latin line without a translator says it is not available", async () => {
+  const texts = await pasteLine("/translate la la");
+  assert.equal(texts.length, 1);
+  assert.match(texts[0]!, /translation isn't available/);
+});
+
+test("/translate on a Latin line is translated into the person's language", async () => {
+  const texts = await pasteLine("/translate salam", async (_text, to) => (to === "en" ? "hello" : undefined));
+  assert.equal(texts.length, 1);
+  assert.match(texts[0]!, /Translation[\s\S]*hello/);
+});
