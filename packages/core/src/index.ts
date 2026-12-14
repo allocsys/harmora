@@ -16,6 +16,7 @@ export { plainArtistKey, resolveArtistKeys } from "./aliases.ts";
 export type { AliasOptions, AliasResolution, ArtistKey } from "./aliases.ts";
 export { isOtherVersion, isVersion, normalizeText, trackKey, workTitle } from "./normalize.ts";
 export { ProviderRegistry } from "./provider.ts";
+export { hasPersianScript, romanizePersian } from "./translit.ts";
 export { OCCASIONS, RecommendationEngine, UnknownSongError, UnknownUserError, songId } from "./engine.ts";
 export type {
   EngineOptions,
