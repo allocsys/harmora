@@ -83,7 +83,8 @@ export function createReleaseAlerts({ api, engine, store, log = () => {}, pause 
         return;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        if (UNREACHABLE.test(message)) throw error;
+        // Only a refusal from Telegram falls back: after a timeout the photo may have arrived.
+        if (UNREACHABLE.test(message) || !message.startsWith("Telegram ")) throw error;
         // The cover could not be loaded: the alert still goes out, as text.
       }
     }
