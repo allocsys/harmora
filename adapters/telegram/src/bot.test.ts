@@ -1882,7 +1882,6 @@ test("a card lists other versions of its song, covers apart from same titles", a
 /** A card on screen for one song, with the bot's messages recorded after it. */
 async function lyricsCard(options: {
   lyrics: { text: string; instrumental: boolean } | undefined | "fail";
-  translate?: (text: string, to: "en" | "fa") => Promise<string | undefined>;
 }) {
   const sent: { method: string; params: Record<string, any> }[] = [];
   const registry = new ProviderRegistry();
@@ -1903,7 +1902,6 @@ async function lyricsCard(options: {
     engine: new RecommendationEngine({ registry, store, random: () => 0 }),
     store,
     log: () => {},
-    ...(options.translate ? { translate: options.translate } : {}),
   });
   const from = { id: 7 };
   const chat = { id: 7, type: "private" };
@@ -1912,45 +1910,37 @@ async function lyricsCard(options: {
   const button = card.reply_markup.inline_keyboard.flat().find((b: any) => b.callback_data?.startsWith("ly:"));
   sent.length = 0;
   await dispatch({ update_id: 2, callback_query: { id: "cb", from, data: button.callback_data, message: { message_id: 100, chat, photo: [{}] } } });
-  return sent.filter((s) => s.method === "sendMessage").map((s) => String(s.params.text));
+  return sent.filter((s) => s.method === "sendMessage").map((s) => s.params);
 }
 
-test("the lyrics button shows Persian lyrics, then Latin letters, then the translation", async () => {
-  const texts = await lyricsCard({
-    lyrics: { text: "دل\nدوست", instrumental: false },
-    translate: async (text, to) => (to === "en" && text === "دل\nدوست" ? "heart\nfriend" : undefined),
-  });
-  assert.equal(texts.length, 3);
-  assert.match(texts[0]!, /دل\nدوست/);
-  assert.match(texts[1]!, /Sing along[\s\S]*del\ndust/);
-  assert.match(texts[2]!, /Translation[\s\S]*heart\nfriend/);
+/** The Google Translate address behind the button under a message, if there is one. */
+const googleLink = (message: Record<string, any> | undefined): string | undefined =>
+  message?.reply_markup?.inline_keyboard?.[0]?.[0]?.url;
+
+test("the lyrics button shows Persian lyrics, then Latin letters with a Google Translate button", async () => {
+  const messages = await lyricsCard({ lyrics: { text: "دل\nدوست", instrumental: false } });
+  assert.equal(messages.length, 2);
+  assert.match(String(messages[0]!.text), /دل\nدوست/);
+  assert.equal(messages[0]!.reply_markup, undefined);
+  assert.match(String(messages[1]!.text), /Sing along[\s\S]*del\ndust/);
+  assert.equal(googleLink(messages[1]), `https://translate.google.com/?sl=auto&tl=en&op=translate&text=${encodeURIComponent("دل\nدوست")}`);
 });
 
-test("lyrics in Latin letters are shown as they are when nothing can translate them", async () => {
-  const texts = await lyricsCard({ lyrics: { text: "la <la>", instrumental: false } });
-  assert.equal(texts.length, 1);
-  assert.match(texts[0]!, /la &lt;la&gt;/);
-});
-
-test("a translation that fails is said so, and the lyrics stay", async () => {
-  const texts = await lyricsCard({
-    lyrics: { text: "la la", instrumental: false },
-    translate: async () => {
-      throw new Error("down");
-    },
-  });
-  assert.equal(texts.length, 2);
-  assert.match(texts[1]!, /translation isn't available/);
+test("lyrics in Latin letters are shown as they are, with the button under them", async () => {
+  const messages = await lyricsCard({ lyrics: { text: "la <la>", instrumental: false } });
+  assert.equal(messages.length, 1);
+  assert.match(String(messages[0]!.text), /la &lt;la&gt;/);
+  assert.equal(googleLink(messages[0]), `https://translate.google.com/?sl=auto&tl=en&op=translate&text=${encodeURIComponent("la <la>")}`);
 });
 
 test("missing lyrics and a failing source get different answers", async () => {
-  assert.match((await lyricsCard({ lyrics: undefined }))[0]!, /couldn't find the lyrics/);
-  assert.match((await lyricsCard({ lyrics: "fail" }))[0]!, /look up the lyrics just now/);
-  assert.match((await lyricsCard({ lyrics: { text: "", instrumental: true } }))[0]!, /instrumental/);
+  assert.match(String((await lyricsCard({ lyrics: undefined }))[0]!.text), /couldn't find the lyrics/);
+  assert.match(String((await lyricsCard({ lyrics: "fail" }))[0]!.text), /look up the lyrics just now/);
+  assert.match(String((await lyricsCard({ lyrics: { text: "", instrumental: true } }))[0]!.text), /instrumental/);
 });
 
-/** What the bot says back to one typed message, with an optional translator. */
-async function pasteLine(text: string, translate?: (text: string, to: "en" | "fa") => Promise<string | undefined>) {
+/** What the bot says back to one typed message. */
+async function pasteLine(text: string) {
   const sent: { method: string; params: Record<string, any> }[] = [];
   const registry = new ProviderRegistry();
   registry.register(provider);
@@ -1963,34 +1953,29 @@ async function pasteLine(text: string, translate?: (text: string, to: "en" | "fa
     engine: new RecommendationEngine({ registry, store, random: () => 0 }),
     store,
     log: () => {},
-    ...(translate ? { translate } : {}),
   });
   await dispatch({ update_id: 1, message: { message_id: 1, from: { id: 7 }, chat: { id: 7, type: "private" }, text } });
-  return sent.filter((s) => s.method === "sendMessage").map((s) => String(s.params.text));
+  return sent.filter((s) => s.method === "sendMessage").map((s) => s.params);
 }
 
-test("/translate with a Persian line gives Latin letters, then the translation", async () => {
-  const texts = await pasteLine("/translate دل دوست", async (text, to) => (to === "en" && text === "دل دوست" ? "heart friend" : undefined));
-  assert.equal(texts.length, 2);
-  assert.match(texts[0]!, /Sing along/);
-  assert.doesNotMatch(texts[0]!, /[؀-ۿ]/);
-  assert.match(texts[1]!, /Translation[\s\S]*heart friend/);
+test("/translate with a Persian line gives Latin letters and a Google Translate button", async () => {
+  const messages = await pasteLine("/translate دل دوست");
+  assert.equal(messages.length, 1);
+  assert.match(String(messages[0]!.text), /Sing along/);
+  assert.doesNotMatch(String(messages[0]!.text), /[؀-ۿ]/);
+  assert.equal(googleLink(messages[0]), `https://translate.google.com/?sl=auto&tl=en&op=translate&text=${encodeURIComponent("دل دوست")}`);
 });
 
 test("/translate without a line explains how to use it", async () => {
-  const texts = await pasteLine("/translate");
-  assert.equal(texts.length, 1);
-  assert.match(texts[0]!, /Send \/translate and a line/);
+  const messages = await pasteLine("/translate");
+  assert.equal(messages.length, 1);
+  assert.match(String(messages[0]!.text), /Send \/translate and a line/);
+  assert.equal(googleLink(messages[0]), undefined);
 });
 
-test("/translate on a Latin line without a translator says it is not available", async () => {
-  const texts = await pasteLine("/translate la la");
-  assert.equal(texts.length, 1);
-  assert.match(texts[0]!, /translation isn't available/);
-});
-
-test("/translate on a Latin line is translated into the person's language", async () => {
-  const texts = await pasteLine("/translate salam", async (_text, to) => (to === "en" ? "hello" : undefined));
-  assert.equal(texts.length, 1);
-  assert.match(texts[0]!, /Translation[\s\S]*hello/);
+test("/translate on a Latin line offers the Google Translate button", async () => {
+  const messages = await pasteLine("/translate salam");
+  assert.equal(messages.length, 1);
+  assert.match(String(messages[0]!.text), /Google Translate/);
+  assert.equal(googleLink(messages[0]), "https://translate.google.com/?sl=auto&tl=en&op=translate&text=salam");
 });
