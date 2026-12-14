@@ -1,4 +1,4 @@
-export type { Artist, ArtistInfo, RatingValue, RecommendationGroup, Release, ReleaseKind, Track, TrackRef, TrackVersion, UserId } from "./types.ts";
+export type { Artist, ArtistInfo, Lyrics, RatingValue, RecommendationGroup, Release, ReleaseKind, Track, TrackRef, TrackVersion, UserId } from "./types.ts";
 export type {
   ArtistInfoResult,
   Candidate,
