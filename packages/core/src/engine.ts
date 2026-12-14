@@ -53,6 +53,8 @@ const DEFAULT_ALIAS_TIMEOUT_MS = 800;
 const MAX_TAG_LOOKUPS = 4;
 const DEFAULT_TAG_TIMEOUT_MS = 2500;
 const DEFAULT_SEEN_DAYS = 7;
+const MONTH_DAYS = 30;
+const MIN_MONTH_RATINGS = 5;
 const DAY_MS = 86_400_000;
 const MAX_REMEMBERED_UNTAGGED = 500;
 
@@ -186,6 +188,19 @@ export interface TasteBreadth {
   readonly top: { readonly name: string; readonly share: number };
   /** A broad style none of their liked songs has, to widen the taste with. */
   readonly challenge?: string;
+}
+
+/** A listener's last 30 days, for a shareable summary. See `monthly`. */
+export interface MonthlySummary {
+  readonly rated: number;
+  readonly liked: number;
+  /** Liked artists they had never rated before and had not named as favorites. */
+  readonly newArtists: number;
+  /** Liked artists and styles, most liked songs first. */
+  readonly artists: readonly { readonly name: string; readonly songs: number }[];
+  readonly styles: readonly string[];
+  /** Their best-rated songs, newest first among equals. */
+  readonly songs: readonly Track[];
 }
 
 /** How close the bot's star guesses were. See `scoreGuess`. */
@@ -1133,6 +1148,44 @@ export class RecommendationEngine {
    * styles (70%) and of their artists (30%), 0 for one narrow groove to 100 for everything.
    * Undefined until there are enough liked songs with styles to say.
    */
+  /**
+   * What the listener liked in the last 30 days. Guilty pleasures are left out, since the
+   * summary is meant to be shown around. Undefined until there are enough ratings.
+   */
+  async monthly(userId: UserId): Promise<MonthlySummary | undefined> {
+    const profile = await this.#profile(userId);
+    const since = this.#now() - MONTH_DAYS * DAY_MS;
+    const all = (await this.#store.listRatings(userId)).filter((r) => !r.guilty);
+    const recent = all.filter((r) => r.ratedAt > since);
+    if (recent.length < MIN_MONTH_RATINGS) return undefined;
+    const liked = recent.filter((r) => r.value >= 4).sort((a, b) => b.value - a.value || b.ratedAt - a.ratedAt);
+    const count = (names: readonly (readonly string[])[]) => {
+      const found = new Map<string, { name: string; songs: number }>();
+      for (const own of names) {
+        for (const [key, name] of new Map(own.map((n) => [normalizeText(n), n]))) {
+          if (key === "") continue;
+          const old = found.get(key);
+          found.set(key, { name: old?.name ?? name, songs: (old?.songs ?? 0) + 1 });
+        }
+      }
+      return [...found.values()].sort((a, b) => b.songs - a.songs);
+    };
+    const artists = count(liked.map((r) => [r.track.artist]));
+    const known = new Set(
+      [...profile.favoriteArtists, ...all.filter((r) => r.ratedAt <= since).map((r) => r.track.artist)].map(normalizeText),
+    );
+    return {
+      rated: recent.length,
+      liked: liked.length,
+      newArtists: artists.filter((a) => !known.has(normalizeText(a.name))).length,
+      artists: artists.slice(0, 5),
+      styles: count(liked.map((r) => r.track.tags))
+        .slice(0, 3)
+        .map((s) => s.name),
+      songs: liked.slice(0, 4).map((r) => r.track),
+    };
+  }
+
   async tasteBreadth(userId: UserId): Promise<TasteBreadth | undefined> {
     await this.#profile(userId);
     const liked = (await this.#store.listRatings(userId)).filter((r) => r.value >= 4);

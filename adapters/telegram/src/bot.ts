@@ -8,6 +8,7 @@ import { asQuiz, createQuiz, guess, nextRound, quizView, scoreOf } from "./quiz.
 import type { Quiz } from "./quiz.ts";
 import { createFriends } from "./friends.ts";
 import { createMenu, menuButton } from "./menu.ts";
+import { loadCovers, renderWrapped } from "./wrapped.ts";
 import { listenBrainzArtists, seedFromAudio, seedFromLink } from "./seed.ts";
 import type { SeedTrack } from "./seed.ts";
 import { inlineResult } from "./inline.ts";
@@ -532,7 +533,7 @@ export function createBot({
 
   /** With `cardId`, the new batch takes over that card instead of arriving as a new message. */
   const friends = createFriends({ api, engine, store, send, langOf, log });
-  const menu = createMenu({ engine, send, edit, ensureProfile, langOf, avoid, importUser, beforeDelete: friends.forget });
+  const menu = createMenu({ engine, send, edit, ensureProfile, langOf, avoid, importUser, beforeDelete: friends.forget, wrapped: sendWrapped });
 
   /**
    * `release` lets this person's next updates run while the search goes on, so
@@ -1019,6 +1020,18 @@ export function createBot({
     ]);
   }
 
+  /** The last 30 days as a picture to forward. */
+  async function sendWrapped(chatId: number, user: TelegramUser): Promise<void> {
+    const lang = langOf(user);
+    const t = TEXT[lang];
+    const profile = await ensureProfile(user);
+    const summary = await engine.monthly(profile.userId);
+    if (!summary) return void (await send(chatId, t.wrappedNone, [[menuButton(lang)]]));
+    if (!allowLookup(user.id, 4)) return void (await send(chatId, t.tooFast));
+    const image = await renderWrapped(summary, lang, await loadCovers(summary, doFetch));
+    await api("sendPhoto", { chat_id: chatId, photo: new Blob([new Uint8Array(image)], { type: "image/png" }), caption: t.wrappedCaption }, 60_000);
+  }
+
   async function onMessage(message: Message, user: TelegramUser, text: string, release: () => void): Promise<void> {
     const chatId = message.chat.id;
     const lang = langOf(user);
@@ -1062,6 +1075,8 @@ export function createBot({
       await menu.open(chatId, user);
     } else if (command === "battle") {
       await suggest(chatId, user, release, "", undefined, "battle");
+    } else if (command === "wrapped") {
+      await sendWrapped(chatId, user);
     } else if (command === "friends") {
       await friends.home(chatId, user, (await ensureProfile(user)).userId);
     } else if (command === "guess") {

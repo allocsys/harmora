@@ -1817,3 +1817,32 @@ test("inline mode shares liked songs, and searches what was typed last", async (
   assert.match(sent[1]?.results[0].input_message_content.message_text, /shab &lt;song&gt;/);
   assert.equal(sent[1]?.results[0].reply_markup.inline_keyboard[0][0].url, "https://www.deezer.com/track/5");
 });
+
+test("/wrapped waits for enough ratings, then uploads a picture of the month", async () => {
+  const { sent, say, press, texts, store } = setup();
+  await say("/wrapped");
+  assert.match(texts().at(-1)!, /at least 5 songs/);
+
+  const userId = (await store.findUserByAccount("telegram", "7"))!;
+  for (let i = 0; i < 5; i++) {
+    const track = { title: `Song <${i}> & co`, artist: i < 3 ? "گوگوش" : "Ebi", tags: ["persian pop"], externalIds: {} };
+    await store.saveRating(userId, { songId: `s${i}`, track, value: 5, ratedAt: Date.now() });
+  }
+  sent.length = 0;
+  await press("m:wr");
+  const photo = sent.find((s) => s.method === "sendPhoto")!;
+  const bytes = new Uint8Array(await (photo.params.photo as Blob).arrayBuffer());
+  assert.deepEqual([...bytes.slice(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+});
+
+test("a file parameter is uploaded as a form", async () => {
+  let body: unknown;
+  const api = createTelegramApi("token", "https://example.test", async (_url, init) => {
+    body = init?.body;
+    return new Response(JSON.stringify({ ok: true, result: true }));
+  });
+  await api("sendPhoto", { chat_id: 7, photo: new Blob(["x"]), reply_markup: { inline_keyboard: [] } });
+  assert.ok(body instanceof FormData);
+  assert.equal(body.get("chat_id"), "7");
+  assert.equal(body.get("reply_markup"), '{"inline_keyboard":[]}');
+});

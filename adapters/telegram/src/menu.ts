@@ -51,6 +51,7 @@ const en = {
   settings: "⚙️ Settings",
   settingsHome: "Settings",
   importButton: "📥 Import from ListenBrainz",
+  wrapped: "📸 My month",
   askImport: "Send your ListenBrainz username.",
   askAvoid: "Send the artists you never want to hear, separated by commas.",
   help: "❓ Help",
@@ -154,6 +155,7 @@ const fa: typeof en = {
   settings: "⚙️ تنظیمات",
   settingsHome: "تنظیمات",
   importButton: "📥 وارد کردن از ListenBrainz",
+  wrapped: "📸 ماه من",
   askImport: "نام کاربری ListenBrainz را بفرست.",
   askAvoid: "خواننده‌هایی که نمی‌خواهی بشنوی را با ویرگول بفرست.",
   help: "❓ راهنما",
@@ -265,12 +267,14 @@ export interface MenuOptions {
   /** The two actions that typed answers share with the commands. */
   readonly avoid: (chatId: number, user: TelegramUser, text: string) => Promise<void>;
   readonly importUser: (chatId: number, user: TelegramUser, text: string) => Promise<void>;
+  /** Sends the picture of the listener's last 30 days. */
+  readonly wrapped: (chatId: number, user: TelegramUser) => Promise<void>;
 }
 
 /** In the order of the `moods` labels. */
 const MOODS = ["happy", "sad", "calm", "energetic", "romantic", "focus"];
 
-export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, importUser, beforeDelete }: MenuOptions) {
+export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, importUser, beforeDelete, wrapped }: MenuOptions) {
   // What the next typed message is meant to add. In memory only.
   const awaiting = new Map<number, "artist" | "song" | "age" | "avoid" | "import" | "list">();
   /** The song to put on the list whose name is awaited, by person. */
@@ -348,6 +352,7 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
         [{ text: t.genres, callback_data: "m:g" }, { text: t.avoided, callback_data: "m:v:0" }],
         [{ text: TEXTS[lang].rediscoverButton, callback_data: "redisc" }, { text: t.collections, callback_data: "m:c" }],
         [{ text: t.lists, callback_data: "m:u" }, { text: t.importButton, callback_data: "m:imp" }],
+        [{ text: t.wrapped, callback_data: "m:wr" }],
         [back(lang)],
       ],
     };
@@ -897,6 +902,8 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
       awaiting.delete(user.id);
       // An export is new messages, so the screen it came from stays as it is.
       if (data.startsWith("m:x:")) return exportSongs(chatId, user, data.slice(4));
+      // So is the monthly picture.
+      if (data === "m:wr") return wrapped(chatId, user);
       const { text, buttons } = await screen(user, data);
       await edit("editMessageText", chatId, messageId, { text, reply_markup: { inline_keyboard: buttons } });
     },
