@@ -40,6 +40,21 @@ test(`${kind}: links platform accounts and refuses to steal one`, async () => {
   await assert.rejects(() => store.linkAccount("nobody", "web", "1"), /Unknown user/);
 });
 
+test(`${kind}: finds the account a user has on a platform`, async () => {
+  const store = await create();
+  await store.createUser(profile("u1"));
+  await store.createUser(profile("u2"));
+  assert.equal(await store.findAccount("u1", "telegram"), undefined);
+  await store.linkAccount("u1", "telegram", "42");
+  await store.linkAccount("u1", "web", "w1");
+  assert.equal(await store.findAccount("u1", "telegram"), "42");
+  assert.equal(await store.findAccount("u1", "web"), "w1");
+  assert.equal(await store.findAccount("u2", "telegram"), undefined);
+  assert.equal(await store.findAccount("nobody", "telegram"), undefined);
+  await store.deleteUser("u1");
+  assert.equal(await store.findAccount("u1", "telegram"), undefined);
+});
+
 test(`${kind}: remembers why a song was picked, and copes with songs saved without it`, async () => {
   const store = await create();
   await store.createUser(profile("u1"));
