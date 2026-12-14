@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ProviderRegistry, RecommendationEngine, UnknownSongError, UnknownUserError, activeAnswers, buildTaste, songId } from "@harmora/core";
+import { ProviderRegistry, RECENCY, RecommendationEngine, UnknownSongError, UnknownUserError, activeAnswers, buildTaste, songId } from "@harmora/core";
 import type { Provider, Track } from "@harmora/core";
 import { InMemoryUserStore } from "./index.ts";
 
@@ -285,6 +285,25 @@ test("songs with nothing in common are answered one by one", async () => {
   assert.equal(ratings.find((r) => r.songId === second!.songId)?.onlySong, true);
   const taste = buildTaste(profile, ratings);
   assert.equal(taste.artists.get(second!.track.artist), undefined, "one bad song doesn't count against the artist");
+});
+
+test("older ratings count less in taste, but never below the floor", () => {
+  const day = 86_400_000;
+  const now = 1000 * day;
+  const profile = { userId: "u", languages: [], favoriteArtists: ["Kept"], favoriteTracks: [], avoidArtists: [] };
+  const rated = (artist: string, days: number) => ({
+    songId: artist,
+    track: { title: "t", artist, tags: [], externalIds: {} },
+    value: 5,
+    ratedAt: now - days * day,
+  }) as const;
+  const taste = buildTaste(profile, [rated("New", 0), rated("Half", 180), rated("Old", 100_000)], undefined, now);
+  const of = (name: string) => taste.artists.get(taste.artistKey(name));
+
+  assert.equal(of("New"), 1);
+  assert.equal(of("Half"), 0.625);
+  assert.equal(of("Old"), RECENCY.floor);
+  assert.equal(of("Kept"), 1);
 });
 
 test("an answer fades with later ratings and is dropped when the trait is rated well", async () => {

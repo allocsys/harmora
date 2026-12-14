@@ -36,6 +36,18 @@ export const WEIGHTS = {
 /** Music heard between these ages tends to stay the most familiar. */
 const FORMATIVE_AGES = { from: 12, to: 25 } as const;
 
+/**
+ * A rating's pull on taste halves this often, down to the floor, so taste
+ * follows what the listener likes now without forgetting old favorites.
+ * Neither number has been tuned on real ratings yet.
+ */
+export const RECENCY = { halfLifeDays: 180, floor: 0.25 } as const;
+
+function recency(ratedAt: number, now: number): number {
+  const days = Math.max(now - ratedAt, 0) / 86_400_000;
+  return RECENCY.floor + (1 - RECENCY.floor) * 0.5 ** (days / RECENCY.halfLifeDays);
+}
+
 export type SourceKind = keyof typeof WEIGHTS.source;
 
 /** The shape of `WEIGHTS`, with plain numbers so a tuned copy can be passed to `scoreTrack`. */
@@ -66,12 +78,14 @@ export interface Taste {
 /**
  * Derives taste from favorites and ratings. It is recomputed from the stored
  * ratings every time, so changing a rating never counts twice.
- * A rating maps to -1 (1 star) through 0 (3 stars) to +1 (5 stars).
+ * A rating maps to -1 (1 star) through 0 (3 stars) to +1 (5 stars), and counts
+ * less as it ages (`RECENCY`). Favorites and genres the listener named don't age.
  */
 export function buildTaste(
   profile: UserProfile,
   ratings: readonly StoredRating[],
   artistKey: ArtistKey = plainArtistKey,
+  now: number = Date.now(),
 ): Taste {
   const artists = new Map<string, number>();
   const tags = new Map<string, number>();
@@ -83,9 +97,9 @@ export function buildTaste(
   for (const artist of profile.favoriteArtists) add(artists, artist, 1, artistKey);
   for (const track of profile.favoriteTracks) add(artists, track.artist, 1, artistKey);
   for (const genre of profile.genres ?? []) add(tags, genre, 1);
-  for (const { track, value, onlySong, guilty } of ratings) {
+  for (const { track, value, ratedAt, onlySong, guilty } of ratings) {
     if (onlySong || guilty) continue;
-    const signal = (value - 3) / 2;
+    const signal = ((value - 3) / 2) * recency(ratedAt, now);
     add(artists, track.artist, signal, artistKey);
     for (const tag of track.tags) add(tags, tag, signal);
   }

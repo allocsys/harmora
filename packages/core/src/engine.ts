@@ -616,7 +616,7 @@ export class RecommendationEngine {
       { maxLookups: this.#maxAliasLookups, timeoutMs: this.#aliasTimeoutMs, known: remembered },
     );
     await this.#rememberAliases(userId, remembered, learned);
-    const taste = buildTaste(profile, ratings, keyOf);
+    const taste = buildTaste(profile, ratings, keyOf, this.#now());
     const { pool, proxySupport, failures: collectFailures } = await this.#collect(profile, ratings, taste, options.mood, calibration, options.like, options.chart, options.artist, options.occasion);
     const failures = [...aliasFailures, ...collectFailures];
 
@@ -857,7 +857,7 @@ export class RecommendationEngine {
     for (const name of [...profile.favoriteArtists, ...profile.favoriteTracks.map((t) => t.artist), ...ratings.map((r) => r.track.artist)]) {
       if (!names.has(keyOf(name))) names.set(keyOf(name), name);
     }
-    return { profile, all, taste: buildTaste(profile, ratings, keyOf), keyOf, names };
+    return { profile, all, taste: buildTaste(profile, ratings, keyOf, this.#now()), keyOf, names };
   }
 
   /** How alike two listeners are; undefined while either likes nothing yet. */
@@ -1382,7 +1382,7 @@ export class RecommendationEngine {
     const ratings = await this.#store.listRatings(userId);
     const guesses = new Map<string, RatingValue>();
     if (ratings.length < MIN_GUESS_HISTORY) return guesses;
-    const taste = buildTaste(profile, ratings);
+    const taste = buildTaste(profile, ratings, undefined, this.#now());
     for (const id of ids) {
       const song = await this.#store.getSong(userId, id);
       if (song === undefined) continue;

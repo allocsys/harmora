@@ -91,7 +91,7 @@ function predict(users: readonly EvaluationUser[], options: EvaluationOptions): 
       if (rating.onlySong === true || rating.guilty === true || i < minHistory) return;
       const position = i / ratings.length;
       if (position < from || position >= to) return;
-      const taste = buildTaste(profile, ratings.slice(0, i), artistKey);
+      const taste = buildTaste(profile, ratings.slice(0, i), artistKey, rating.ratedAt);
       const group = rating.group ?? "unknown";
       const score = scoreTrack(
         {
