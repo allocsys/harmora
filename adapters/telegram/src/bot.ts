@@ -215,7 +215,10 @@ function card(deck: Deck) {
   // Before or after rating; a blind song waits until it is revealed.
   const guiltyRow: Button[][] =
     !hidden && !deck.calibrating
-      ? [[{ text: deck.guilty?.has(song.songId) ? t.guiltyOff : t.guiltyOn, callback_data: `g:${song.songId}` }]]
+      ? [[
+          { text: deck.guilty?.has(song.songId) ? t.guiltyOff : t.guiltyOn, callback_data: `g:${song.songId}` },
+          { text: t.addToList, callback_data: `lp:${song.songId}` },
+        ]]
       : [];
   // Only new suggestions can be "known already" or worth following.
   const followRow: Button[][] =
@@ -1250,6 +1253,13 @@ export function createBot({
       if (chatId === undefined || messageId === undefined || !deck) return;
       if (done) deck.asking = undefined;
       return showCard(chatId, messageId, deck);
+    }
+
+    const listed = /^lp:([\w-]+)$/.exec(data)?.[1];
+    if (listed) {
+      await answer();
+      if (chatId !== undefined) await menu.pick(chatId, query.from, listed);
+      return;
     }
 
     const guiltyMatch = /^g:([\w-]+)$/.exec(data);

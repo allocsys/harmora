@@ -1687,3 +1687,30 @@ test("guess the song plays an unnamed clip, scores a streak and survives a secon
   // Nothing was rated.
   assert.equal((await store.listRatings((await store.findUserByAccount("telegram", "7"))!)).length, 0);
 });
+
+test("a listener makes a list from a card, sees it in the menu and empties it", async () => {
+  const { sent, say, press, store, profile } = setup();
+  await say("Googoosh");
+  await say("/suggest");
+  const buttons = () => sent.at(-1)!.params.reply_markup.inline_keyboard.flat();
+  const add = sent
+    .findLast((s) => s.method === "sendPhoto")!
+    .params.reply_markup.inline_keyboard.flat()
+    .find((b: any) => b.callback_data?.startsWith("lp:")).callback_data;
+  await press(add);
+  await press(buttons().at(-1).callback_data);
+  await say("Road trip");
+  assert.match(String(sent.at(-1)!.params.text), /Added to 📁 Road trip/);
+
+  await press("m:u");
+  assert.equal(buttons()[0].text, "Road trip (1)");
+  await press(buttons()[0].callback_data);
+  const remove = buttons()[0].callback_data;
+  assert.ok(Buffer.byteLength(remove) <= 64);
+  await press(remove);
+  const userId = (await profile())!.userId;
+  const lists = (await store.getSession(userId, "user-lists")) as { id: string; songs: unknown[] }[];
+  assert.equal(lists[0]!.songs.length, 0);
+  await press(`m:udy:${lists[0]!.id}`);
+  assert.deepEqual(await store.getSession(userId, "user-lists"), []);
+});

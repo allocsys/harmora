@@ -1,6 +1,6 @@
 /** The bot's menu: one message, edited in place, with sub-menus for everything the listener can do. */
 import { createHash } from "node:crypto";
-import { normalizeText } from "@harmora/core";
+import { UnknownSongError, normalizeText } from "@harmora/core";
 import type { Adventure, Popularity, RecommendationEngine, UserProfile } from "@harmora/core";
 import type { Button, TelegramUser } from "./api.ts";
 import { TEXT as TEXTS } from "./text.ts";
@@ -121,6 +121,20 @@ const en = {
   mutedHint: "Hidden styles. Tap to show them again:",
   noneYet: "Nothing here yet. Rate some songs first.",
   suggest: "🎵 Suggest songs",
+  lists: "📁 My lists",
+  listsHome: "Lists you made. Add songs with 📁 on a card.",
+  newList: "➕ New list",
+  askList: "Send a name for the list.",
+  pickList: "Add to which list?",
+  listAdded: "Added to",
+  listHas: "Already on",
+  listFull: "That list is full.",
+  listsFull: "You have the most lists allowed. Delete one first.",
+  listGone: "That song or list is gone.",
+  deleteList: "🗑 Delete list",
+  deleteListAsk: "Delete this list?",
+  deleteListYes: "Yes, delete",
+  removeHint: "Tap a song to take it off.",
 };
 
 const fa: typeof en = {
@@ -208,6 +222,20 @@ const fa: typeof en = {
   mutedHint: "سبک‌های مخفی. برای نمایش دوباره روی آن بزن:",
   noneYet: "هنوز چیزی اینجا نیست. اول چند آهنگ امتیاز بده.",
   suggest: "🎵 آهنگ پیشنهاد بده",
+  lists: "📁 فهرست‌های من",
+  listsHome: "فهرست‌هایی که ساخته‌ای. با 📁 روی کارت آهنگ اضافه کن.",
+  newList: "➕ فهرست تازه",
+  askList: "نامی برای فهرست بفرست.",
+  pickList: "به کدام فهرست اضافه شود؟",
+  listAdded: "اضافه شد به",
+  listHas: "از قبل هست در",
+  listFull: "این فهرست پر است.",
+  listsFull: "به بیشترین تعداد فهرست رسیده‌ای. اول یکی را پاک کن.",
+  listGone: "این آهنگ یا فهرست دیگر نیست.",
+  deleteList: "🗑 پاک کردن فهرست",
+  deleteListAsk: "این فهرست پاک شود؟",
+  deleteListYes: "بله، پاک کن",
+  removeHint: "برای برداشتن آهنگ روی آن بزن.",
 };
 
 const TEXT: Readonly<Record<Lang, typeof en>> = { en, fa };
@@ -238,7 +266,9 @@ const MOODS = ["happy", "sad", "calm", "energetic", "romantic", "focus"];
 
 export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, importUser }: MenuOptions) {
   // What the next typed message is meant to add. In memory only.
-  const awaiting = new Map<number, "artist" | "song" | "age" | "avoid" | "import">();
+  const awaiting = new Map<number, "artist" | "song" | "age" | "avoid" | "import" | "list">();
+  /** The song to put on the list whose name is awaited, by person. */
+  const pending = new Map<number, string>();
 
   const back = (lang: Lang, data = "m:home"): Button => ({ text: TEXT[lang].home_, callback_data: data });
 
@@ -300,7 +330,7 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
         [{ text: t.artists, callback_data: "m:a:0" }, { text: t.songs, callback_data: "m:s:0" }],
         [{ text: t.genres, callback_data: "m:g" }, { text: t.avoided, callback_data: "m:v:0" }],
         [{ text: TEXTS[lang].rediscoverButton, callback_data: "redisc" }, { text: t.collections, callback_data: "m:c" }],
-        [{ text: t.importButton, callback_data: "m:imp" }],
+        [{ text: t.lists, callback_data: "m:u" }, { text: t.importButton, callback_data: "m:imp" }],
         [back(lang)],
       ],
     };
@@ -413,7 +443,9 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
     const lang = langOf(user);
     const profile = await ensureProfile(user);
     const found = COLLECTIONS[key as keyof typeof COLLECTIONS];
-    const items = key === "s" ? await engine.likedSongs(profile.userId) : found ? (await engine.collections(profile.userId))[found[1]] : [];
+    const own = async () =>
+      ((await engine.userLists(profile.userId)).find((l) => l.id === key)?.songs ?? []).map((track) => ({ track }));
+    const items = key === "s" ? await engine.likedSongs(profile.userId) : found ? (await engine.collections(profile.userId))[found[1]] : await own();
     if (items.length === 0) return void (await send(chatId, TEXT[lang].empty));
     const chunks: string[] = [];
     let current = "";
@@ -426,6 +458,60 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
     }
     chunks.push(current);
     for (const chunk of chunks) await send(chatId, chunk);
+  }
+
+  async function listsHome(lang: Lang, profile: UserProfile): Promise<Screen> {
+    const t = TEXT[lang];
+    const lists = await engine.userLists(profile.userId);
+    return {
+      text: t.listsHome,
+      buttons: [
+        ...lists.map((list) => [{ text: `${list.name} (${list.songs.length})`, callback_data: `m:uo:${list.id}` }]),
+        [{ text: t.newList, callback_data: "m:un" }, back(lang, "m:m")],
+      ],
+    };
+  }
+
+  async function userList(lang: Lang, profile: UserProfile, listId: string): Promise<Screen> {
+    const t = TEXT[lang];
+    const list = (await engine.userLists(profile.userId)).find((l) => l.id === listId);
+    if (!list) return listsHome(lang, profile);
+    const hint = list.songs.length === 0 ? t.empty : t.removeHint;
+    return {
+      text: `📁 ${list.name}\n\n${hint}`,
+      buttons: [
+        ...list.songs.map((s) => [{ text: `❌ ${s.artist} - ${s.title}`, callback_data: `m:ux:${list.id}:${s.songId}` }]),
+        ...(list.songs.length > 0 ? [[{ text: t.exportButton, callback_data: `m:x:${list.id}` }]] : []),
+        [{ text: t.deleteList, callback_data: `m:ud:${list.id}` }, back(lang, "m:u")],
+      ],
+    };
+  }
+
+  /** The choice of lists for one song. */
+  async function picker(lang: Lang, profile: UserProfile, id: string): Promise<Screen> {
+    const t = TEXT[lang];
+    const lists = await engine.userLists(profile.userId);
+    return {
+      text: t.pickList,
+      buttons: [
+        ...lists.map((list) => [{ text: list.name, callback_data: `m:ua:${list.id}:${id}` }]),
+        [{ text: t.newList, callback_data: `m:un:${id}` }],
+      ],
+    };
+  }
+
+  async function added(lang: Lang, profile: UserProfile, listId: string, id: string): Promise<Screen> {
+    const t = TEXT[lang];
+    const name = (await engine.userLists(profile.userId)).find((l) => l.id === listId)?.name;
+    let outcome;
+    try {
+      outcome = await engine.addToList(profile.userId, listId, id);
+    } catch (error) {
+      if (!(error instanceof UnknownSongError)) throw error;
+    }
+    if (outcome === undefined) return { text: t.listGone, buttons: [] };
+    if (outcome === "full") return { text: t.listFull, buttons: [] };
+    return { text: `${outcome === "added" ? t.listAdded : t.listHas} 📁 ${name}`, buttons: [] };
   }
 
   /** Toggle buttons, two to a row. */
@@ -594,8 +680,30 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
   async function screen(user: TelegramUser, data: string): Promise<Screen> {
     const lang = langOf(user);
     const profile = await ensureProfile(user);
-    const [, action, value = ""] = data.split(":");
+    const [, action, value = "", extra = ""] = data.split(":");
     switch (action) {
+      case "u":
+        return listsHome(lang, profile);
+      case "uo":
+        return userList(lang, profile, value);
+      case "ux":
+        await engine.removeFromList(profile.userId, value, extra);
+        return userList(lang, profile, value);
+      case "ud":
+        return {
+          text: TEXT[lang].deleteListAsk,
+          buttons: [[{ text: TEXT[lang].deleteListYes, callback_data: `m:udy:${value}` }], [back(lang, `m:uo:${value}`)]],
+        };
+      case "udy":
+        await engine.deleteList(profile.userId, value);
+        return listsHome(lang, profile);
+      case "ua":
+        return added(lang, profile, value, extra);
+      case "un":
+        awaiting.set(user.id, "list");
+        if (value === "") pending.delete(user.id);
+        else pending.set(user.id, value);
+        return { text: TEXT[lang].askList, buttons: [] };
       case "a":
         return artists(lang, profile, Number(value) || 0);
       case "ax": {
@@ -758,6 +866,13 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
       await send(chatId, text, buttons);
     },
 
+    /** Asks, in a new message, which list a song goes on. */
+    async pick(chatId: number, user: TelegramUser, id: string): Promise<void> {
+      awaiting.delete(user.id);
+      const view = await picker(langOf(user), await ensureProfile(user), id);
+      await send(chatId, view.text, view.buttons);
+    },
+
     async press(chatId: number, messageId: number, user: TelegramUser, data: string): Promise<void> {
       awaiting.delete(user.id);
       // An export is new messages, so the screen it came from stays as it is.
@@ -786,6 +901,21 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
       if (asked === "avoid" || asked === "import") {
         awaiting.delete(user.id);
         await (asked === "avoid" ? avoid : importUser)(chatId, user, text);
+        return true;
+      }
+      if (asked === "list") {
+        awaiting.delete(user.id);
+        const lang = langOf(user);
+        const profile = await ensureProfile(user);
+        const list = await engine.createList(profile.userId, text);
+        const id = pending.get(user.id);
+        pending.delete(user.id);
+        const view = !list
+          ? { text: TEXT[lang].listsFull, buttons: [] }
+          : id === undefined
+            ? await userList(lang, profile, list.id)
+            : await added(lang, profile, list.id, id);
+        await send(chatId, view.text, view.buttons);
         return true;
       }
       if (asked !== "song") {

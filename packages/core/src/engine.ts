@@ -162,6 +162,13 @@ export interface TasteBreadth {
 }
 
 /** How close the bot's star guesses were. See `scoreGuess`. */
+/** A collection the listener named and filled themselves. */
+export interface UserList {
+  readonly id: string;
+  readonly name: string;
+  readonly songs: readonly { readonly songId: string; readonly title: string; readonly artist: string }[];
+}
+
 export interface GuessStats {
   readonly total: number;
   /** Guesses that matched the rating exactly. */
@@ -178,6 +185,10 @@ const GUESS_SESSION = "guess-stats";
 const CHART_DEPTH = 50;
 const KNOWN_SESSION = "known-songs";
 const MAX_KNOWN_SONGS = 1000;
+const LISTS_SESSION = "user-lists";
+export const MAX_LISTS = 10;
+export const MAX_LIST_SONGS = 30;
+const MAX_LIST_NAME = 40;
 
 /** Songs the listener likes, sorted three ways. See `collections`. */
 export interface Collections {
@@ -658,6 +669,51 @@ export class RecommendationEngine {
   async #knownSongs(userId: UserId): Promise<readonly TrackRef[]> {
     const saved = await this.#store.getSession(userId, KNOWN_SESSION);
     return Array.isArray(saved) ? (saved as TrackRef[]) : [];
+  }
+
+  async userLists(userId: UserId): Promise<readonly UserList[]> {
+    const saved = await this.#store.getSession(userId, LISTS_SESSION);
+    return Array.isArray(saved) ? (saved as UserList[]) : [];
+  }
+
+  /** The list of that name, made if there is none; undefined for an empty name or one list too many. */
+  async createList(userId: UserId, name: string): Promise<UserList | undefined> {
+    await this.#profile(userId);
+    const wanted = name.trim().replace(/\s+/g, " ").slice(0, MAX_LIST_NAME);
+    if (wanted === "") return undefined;
+    const lists = await this.userLists(userId);
+    const same = lists.find((list) => normalizeText(list.name) === normalizeText(wanted));
+    if (same) return same;
+    if (lists.length >= MAX_LISTS) return undefined;
+    const list: UserList = { id: `${this.#now().toString(36)}${lists.length}`, name: wanted, songs: [] };
+    await this.#store.saveSession(userId, LISTS_SESSION, [...lists, list]);
+    return list;
+  }
+
+  /** Puts a song the listener was shown on one of their lists; undefined when the list is gone. */
+  async addToList(userId: UserId, listId: string, id: string): Promise<"added" | "exists" | "full" | undefined> {
+    const lists = await this.userLists(userId);
+    const list = lists.find((l) => l.id === listId);
+    if (list === undefined) return undefined;
+    if (list.songs.some((s) => s.songId === id)) return "exists";
+    if (list.songs.length >= MAX_LIST_SONGS) return "full";
+    const song = await this.#store.getSong(userId, id);
+    if (song === undefined) throw new UnknownSongError(id);
+    const { title, artist } = song.track;
+    const next = { ...list, songs: [...list.songs, { songId: id, title, artist }] };
+    await this.#store.saveSession(userId, LISTS_SESSION, lists.map((l) => (l === list ? next : l)));
+    return "added";
+  }
+
+  async removeFromList(userId: UserId, listId: string, id: string): Promise<void> {
+    const lists = await this.userLists(userId);
+    const next = lists.map((l) => (l.id === listId ? { ...l, songs: l.songs.filter((s) => s.songId !== id) } : l));
+    await this.#store.saveSession(userId, LISTS_SESSION, next);
+  }
+
+  async deleteList(userId: UserId, listId: string): Promise<void> {
+    const lists = await this.userLists(userId);
+    await this.#store.saveSession(userId, LISTS_SESSION, lists.filter((l) => l.id !== listId));
   }
 
   /**
