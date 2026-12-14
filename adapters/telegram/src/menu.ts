@@ -1,9 +1,9 @@
 /** The bot's menu: one message, edited in place, with sub-menus for everything the listener can do. */
 import { createHash } from "node:crypto";
-import { UnknownSongError, normalizeText } from "@harmora/core";
+import { OCCASIONS, UnknownSongError, normalizeText } from "@harmora/core";
 import type { Adventure, Popularity, RecommendationEngine, UserProfile } from "@harmora/core";
 import type { Button, TelegramUser } from "./api.ts";
-import { TEXT as TEXTS } from "./text.ts";
+import { OCCASION_NAMES, TEXT as TEXTS } from "./text.ts";
 import type { Lang } from "./text.ts";
 
 const PAGE_SIZE = 8;
@@ -41,6 +41,8 @@ const en = {
   home: "What would you like to do?",
   byMood: "🎭 By mood",
   moodHome: "What are you in the mood for?",
+  occasions: "🗓 Occasions",
+  occasionsHome: "Decks for the calendar. Pick one.",
   moods: "😊 Happy|😢 Sad|😌 Calm|⚡ Energetic|💕 Romantic|🎯 Focus",
   play: "🎮 Rate & play",
   playHome: "Teach me your taste.",
@@ -142,6 +144,8 @@ const fa: typeof en = {
   home: "چه کار کنیم؟",
   byMood: "🎭 بر اساس حال‌وهوا",
   moodHome: "حال‌وهوایت چیست؟",
+  occasions: "🗓 مناسبت‌ها",
+  occasionsHome: "دسته‌آهنگ برای مناسبت‌ها. یکی را انتخاب کن.",
   moods: "😊 شاد|😢 غمگین|😌 آرام|⚡ پرانرژی|💕 عاشقانه|🎯 تمرکز",
   play: "🎮 امتیاز و بازی",
   playHome: "سلیقه‌ات را به من یاد بده.",
@@ -292,7 +296,7 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
       if (i % 2 === 0) buttons.push([button]);
       else buttons.at(-1)!.push(button);
     }
-    buttons.push([back(lang)]);
+    buttons.push([{ text: t.occasions, callback_data: "m:oc" }], [back(lang)]);
     return { text: t.moodHome, buttons };
   }
 
@@ -307,6 +311,16 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
       [{ text: TEXT[lang].radarButton, callback_data: "em" }],
       [{ text: TEXT[lang].albumButton, callback_data: "alb" }],
       [back(lang)],
+    ],
+  });
+
+  const occasions = (lang: Lang): Screen => ({
+    text: TEXT[lang].occasionsHome,
+    buttons: [
+      ...Object.keys(OCCASIONS).map((key) => [
+        { text: OCCASION_NAMES[lang][key as keyof typeof OCCASIONS], callback_data: `oc:${key}` },
+      ]),
+      [back(lang, "m:md")],
     ],
   });
 
@@ -748,6 +762,8 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
         const tag = (profile.mutedTags ?? []).find((t) => idOf(t) === value);
         return learnedTags(lang, tag === undefined ? profile : await engine.unmuteTag(profile.userId, tag));
       }
+      case "oc":
+        return occasions(lang);
       case "look":
         return explore(lang);
       case "bub":

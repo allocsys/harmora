@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { UnknownSongError, normalizeText } from "@harmora/core";
-import type { ProxyLow, ProxyTrait, RecommendOptions, Recommendation, SongProblem, RecommendationEngine, UserProfile, UserStore, RatingValue } from "@harmora/core";
+import { OCCASIONS, UnknownSongError, normalizeText } from "@harmora/core";
+import type { Occasion, ProxyLow, ProxyTrait, RecommendOptions, Recommendation, SongProblem, RecommendationEngine, UserProfile, UserStore, RatingValue } from "@harmora/core";
 import type { Button, CallbackQuery, Message, TelegramApi, TelegramUser, Update } from "./api.ts";
 import { BATTLE_SONGS, asBattle, battleView, createBattle, playMatch } from "./battle.ts";
 import type { Battle } from "./battle.ts";
@@ -163,6 +163,8 @@ interface Deck {
   readonly emerging?: boolean;
   /** Each card is an album: its best song and a few more from it. */
   readonly albums?: boolean;
+  /** The calendar occasion the deck is for. */
+  readonly occasion?: Occasion | undefined;
   /** Songs the listener already liked, brought back. */
   readonly rediscover?: boolean;
   /** The stars the bot expects each song to get, made before any of them is rated. */
@@ -197,7 +199,7 @@ function card(deck: Deck) {
   nav.push(
     index < songs.length - 1
       ? { text: t.next, callback_data: `${turn}:${index + 1}` }
-      : { text: t.more, callback_data: deck.blind ? "blind" : deck.rediscover ? "redisc" : deck.chart ? `rg:${deck.chart}` : deck.emerging ? "em" : deck.albums ? "alb" : "go" },
+      : { text: t.more, callback_data: deck.blind ? "blind" : deck.rediscover ? "redisc" : deck.chart ? `rg:${deck.chart}` : deck.emerging ? "em" : deck.albums ? "alb" : deck.occasion ? `oc:${deck.occasion}` : "go" },
   );
   const starStyle = (n: number) => (n <= 2 ? { style: "danger" as const } : n >= 4 ? { style: "success" as const } : {});
   const stars: Button[] = [1, 2, 3, 4, 5].map((n) => ({
@@ -525,7 +527,7 @@ export function createBot({
    * `release` lets this person's next updates run while the search goes on, so
    * ratings and paging don't wait for it. Only one search runs at a time.
    */
-  async function suggest(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number, kind: SearchKind = "batch", only: Pick<RecommendOptions, "moodOnly" | "like" | "chart" | "emerging" | "albums" | "artist"> = {}): Promise<void> {
+  async function suggest(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number, kind: SearchKind = "batch", only: Pick<RecommendOptions, "moodOnly" | "like" | "chart" | "emerging" | "albums" | "artist" | "occasion"> = {}): Promise<void> {
     const t = TEXT[langOf(user)];
     if (searching.has(user.id)) return void (await send(chatId, t.busy));
     // Everyone shares the sources' quotas: past a few searches at once, wait for one to end.
@@ -539,13 +541,13 @@ export function createBot({
     }
   }
 
-  async function search(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId: number | undefined, kind: SearchKind, only: Pick<RecommendOptions, "moodOnly" | "like" | "chart" | "emerging" | "albums" | "artist">): Promise<void> {
+  async function search(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId: number | undefined, kind: SearchKind, only: Pick<RecommendOptions, "moodOnly" | "like" | "chart" | "emerging" | "albums" | "artist" | "occasion">): Promise<void> {
     const lang = langOf(user);
     const calibrating = kind === "calibrate";
     // Taste checks, games and blind sets are how a brand-new listener can start, profile or not.
     let exploring = kind === "calibrate" || kind === "battle" || kind === "quiz";
     // Looking around a country needs nothing about the listener either.
-    const touring = only.chart !== undefined || only.artist !== undefined;
+    const touring = only.chart !== undefined || only.artist !== undefined || only.occasion !== undefined;
     const profile = exploring || touring || kind === "blind" ? await ensureProfile(user) : await findProfile(user);
     const nothingToGoOn =
       profile &&
@@ -576,7 +578,7 @@ export function createBot({
               ? { text: TEXT[lang].blindButton, callback_data: "blind" }
               : kind === "rediscover"
                 ? { text: TEXT[lang].rediscoverButton, callback_data: "redisc" }
-                : { text: TEXT[lang].more, callback_data: only.chart ? `rg:${only.chart}` : only.emerging ? "em" : only.albums ? "alb" : "go" },
+                : { text: TEXT[lang].more, callback_data: only.chart ? `rg:${only.chart}` : only.emerging ? "em" : only.albums ? "alb" : only.occasion ? `oc:${only.occasion}` : "go" },
         ],
       ],
     };
@@ -675,7 +677,7 @@ export function createBot({
       await api("deleteMessage", { chat_id: chatId, message_id: messageId }).catch(() => {});
       return;
     }
-    const deck: Deck = { songs, ratings: new Map(), lang, index: 0, ...(calibrating ? { calibrating } : {}), ...(kind === "blind" ? { blind: true } : {}), ...(kind === "rediscover" ? { rediscover: true } : {}), ...(only.emerging ? { emerging: true } : {}), ...(only.albums ? { albums: true } : {}), chart: only.chart };
+    const deck: Deck = { songs, ratings: new Map(), lang, index: 0, ...(calibrating ? { calibrating } : {}), ...(kind === "blind" ? { blind: true } : {}), ...(kind === "rediscover" ? { rediscover: true } : {}), ...(only.emerging ? { emerging: true } : {}), ...(only.albums ? { albums: true } : {}), chart: only.chart, occasion: only.occasion };
     // Guessed now, before any rating of this batch changes the taste. Blind sets keep the guess hidden.
     if (kind === "batch" && !calibrating && !profile.hideGuesses) {
       const guesses = await engine
@@ -1146,6 +1148,14 @@ export function createBot({
       if (chatId === undefined) return;
       const card = query.message?.photo ? messageId : undefined;
       return suggest(chatId, query.from, release, "", card, "batch", { emerging: true });
+    }
+
+    const occasion = /^oc:([a-z]+)$/.exec(data)?.[1];
+    if (occasion && Object.hasOwn(OCCASIONS, occasion)) {
+      await answer();
+      if (chatId === undefined) return;
+      const card = query.message?.photo ? messageId : undefined;
+      return suggest(chatId, query.from, release, "", card, "batch", { occasion: occasion as Occasion });
     }
 
     if (data === "alb") {

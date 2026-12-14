@@ -1,4 +1,4 @@
-import type { ProxyTrait, RecommendationReason, SongProblem } from "@harmora/core";
+import type { Occasion, ProxyTrait, RecommendationReason, SongProblem } from "@harmora/core";
 
 export type Lang = "en" | "fa";
 
@@ -196,6 +196,11 @@ const fa: typeof en = {
   noteSaved: "ممنون، یادداشت شد.",
 };
 
+export const OCCASION_NAMES: Readonly<Record<Lang, Record<Occasion, string>>> = {
+  en: { yalda: "🍉 Yalda night", nowruz: "🌱 Nowruz", ramadan: "🌙 Ramadan evenings", rain: "🌧 Rainy day" },
+  fa: { yalda: "🍉 شب یلدا", nowruz: "🌱 نوروز", ramadan: "🌙 شب‌های رمضان", rain: "🌧 روز بارانی" },
+};
+
 export const TEXT: Readonly<Record<Lang, typeof en>> = { en, fa };
 
 /** The yes/no question about what the low-rated new artists have in common. */
@@ -231,6 +236,8 @@ export function describeReason(reason: RecommendationReason, lang: Lang): string
       return isFa ? `از آثار ${reason.artist}` : `From ${reason.artist}'s catalog`;
     case "tag":
       return isFa ? `سبک ${reason.tag}` : `${reason.tag} you like`;
+    case "occasion":
+      return OCCASION_NAMES[lang][reason.occasion];
     case "mood":
       return isFa ? `حال‌وهوای ${reason.mood}` : `${reason.mood} mood`;
     case "country-chart":

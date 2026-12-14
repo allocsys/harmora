@@ -1066,3 +1066,12 @@ test("an arc opens and closes on familiar songs and peaks on the newest", async 
   const middle = songs.slice(2, -2);
   assert.ok(middle.some((s) => s.group === "wildcard"), songs.map((s) => s.group).join());
 });
+
+test("an occasion deck deals only its own songs, without teaching its search words as a style", async () => {
+  const { engine, store } = setup(fake);
+  const { userId } = await engine.createProfile(input);
+  const { songs } = await engine.recommend(userId, { count: 8, occasion: "yalda" });
+  assert.equal(songs.length, 3);
+  assert.ok(songs.every((s) => s.reasons[0]!.kind === "occasion" && s.track.tags.length === 0));
+  assert.equal((await store.getSong(userId, songs[0]!.songId))?.group, undefined);
+});
