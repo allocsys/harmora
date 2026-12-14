@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { OCCASIONS, UnknownSongError, normalizeText, parseMoodRequest } from "@harmora/core";
+import { OCCASIONS, UnknownSongError, hasPersianScript, normalizeText, parseMoodRequest, romanizePersian } from "@harmora/core";
 import type { TrackRef, Occasion, ProxyLow, ProxyTrait, RecommendOptions, Recommendation, SongProblem, RecommendationEngine, UserProfile, UserStore, RatingValue } from "@harmora/core";
 import type { Button, CallbackQuery, Message, TelegramApi, TelegramUser, Update, InlineQuery } from "./api.ts";
 import { BATTLE_SONGS, asBattle, battleView, createBattle, playMatch } from "./battle.ts";
@@ -15,6 +15,7 @@ import type { SeedTrack } from "./seed.ts";
 import { inlineResult } from "./inline.ts";
 import { TEXT, askAbout, describeReason } from "./text.ts";
 import type { Lang } from "./text.ts";
+import type { Translate } from "./translate.ts";
 
 const PLATFORM = "telegram";
 const SONGS_PER_REQUEST = 8;
@@ -69,6 +70,8 @@ export interface BotOptions {
   readonly autoPreviewDelayMs?: number;
   /** How long typing must pause before an inline search runs. Default 400 ms. */
   readonly inlineDelayMs?: number;
+  /** Translates lyrics and pasted lines. Without it the bot only writes them in Latin letters. */
+  readonly translate?: Translate;
 }
 
 function langOf(user: TelegramUser): Lang {
@@ -233,6 +236,9 @@ function card(deck: Deck) {
           { text: t.addToList, callback_data: `lp:${song.songId}` },
         ]]
       : [];
+  // The words come in the chat, so a blind song (named by them) and a taste check wait.
+  const lyricsRow: Button[][] =
+    !hidden && !deck.calibrating ? [[{ text: t.lyricsHere, callback_data: `ly:${song.songId}` }]] : [];
   // Only new suggestions can be "known already" or worth following.
   const followRow: Button[][] =
     !deck.blind && !deck.calibrating && !deck.rediscover
@@ -290,7 +296,7 @@ function card(deck: Deck) {
               // A blind song would be named by it.
               ...(hidden ? [] : [{ text: t.lyrics, url: `https://www.google.com/search?q=${query}%20lyrics` }]),
             ],
-            ...(deck.calibrating ? [thumbs] : [stars, nav, ...guiltyRow, ...followRow]),
+            ...(deck.calibrating ? [thumbs] : [stars, nav, ...guiltyRow, ...lyricsRow, ...followRow]),
           ],
     },
   };
@@ -329,6 +335,7 @@ export function createBot({
   autoPreview = false,
   autoPreviewDelayMs = 1000,
   inlineDelayMs = 400,
+  translate,
 }: BotOptions) {
   // Updates from one person run in order, so two messages can't create two profiles.
   const queues = new Map<number, Promise<void>>();
@@ -1355,7 +1362,7 @@ export function createBot({
       return;
     }
 
-    const follow = /^(al|ml|ad|tv):([\w-]+)$/.exec(data);
+    const follow = /^(al|ml|ad|tv|ly):([\w-]+)$/.exec(data);
     if (follow) {
       const owner = await store.findUserByAccount(PLATFORM, String(query.from.id));
       const song = deck?.songs.find((s) => s.songId === follow[2]);
@@ -1365,6 +1372,13 @@ export function createBot({
       if (follow[1] === "ad") {
         await answer();
         return suggest(chatId, query.from, release, "", undefined, "batch", { artist: song.track.artist });
+      }
+      if (follow[1] === "ly") {
+        const lang = langOf(query.from);
+        if (!allowLookup(query.from.id, 2)) return void (await answer(TEXT[lang].tooFast));
+        await answer();
+        release();
+        return sendLyrics(chatId, owner, song.songId, lang);
       }
       if (follow[1] === "tv") {
         const lang = langOf(query.from);
@@ -1439,6 +1453,57 @@ export function createBot({
     if (due) {
       await engine.askedProxyQuestion(userId, { songIds: lows.map((l) => l.songId), ...(trait ? { trait } : {}) });
     }
+  }
+
+  /** Telegram refuses messages over 4096 characters, so long text goes in several, cut at line breaks. */
+  async function sendChunks(chatId: number, head: string, text: string): Promise<void> {
+    const chunks = pieces(text, 3000);
+    for (const [i, chunk] of chunks.entries()) {
+      await api("sendMessage", {
+        chat_id: chatId,
+        text: `${i === 0 ? `${head}\n\n` : ""}${escapeHtml(chunk)}`,
+        parse_mode: "HTML",
+        link_preview_options: { is_disabled: true },
+      });
+    }
+  }
+
+  /** The text in Latin letters when it is Persian, and translated when a translator is set up. */
+  async function sendAids(chatId: number, text: string, lang: Lang): Promise<void> {
+    const t = TEXT[lang];
+    const persian = hasPersianScript(text);
+    if (persian) await sendChunks(chatId, `<b>${t.lyricsRoman}</b>`, romanizePersian(text));
+    if (translate === undefined) return;
+    try {
+      const out = await translate(text, persian ? "en" : lang);
+      // Already in that language: the service hands the text back.
+      if (out !== undefined && normalizeText(out) !== normalizeText(text)) {
+        await sendChunks(chatId, `<b>${t.lyricsMeaning}</b>`, out);
+      }
+    } catch (error) {
+      log(`translate: ${error instanceof Error ? error.message : String(error)}`);
+      await api("sendMessage", { chat_id: chatId, text: t.translateFailed });
+    }
+  }
+
+  /** Lyrics are fetched when asked for and never kept. */
+  async function sendLyrics(chatId: number, userId: string, id: string, lang: Lang): Promise<void> {
+    const t = TEXT[lang];
+    let found;
+    try {
+      found = await engine.lyricsOf(userId, id);
+    } catch (error) {
+      if (error instanceof UnknownSongError) return void (await send(chatId, t.expired));
+      throw error;
+    }
+    const { track, lyrics, failed } = found;
+    if (lyrics === undefined) return void (await send(chatId, failed ? t.lyricsFailed : t.lyricsNone));
+    const head = `<b>${escapeHtml(track.title)}</b> — ${escapeHtml(track.artist)}`;
+    if (lyrics.instrumental) {
+      return void (await api("sendMessage", { chat_id: chatId, text: `${head}\n\n${t.lyricsInstrumental}`, parse_mode: "HTML" }));
+    }
+    await sendChunks(chatId, head, lyrics.text);
+    await sendAids(chatId, lyrics.text, lang);
   }
 
   async function sendVersions(chatId: number, userId: string, id: string, lang: Lang): Promise<void> {
