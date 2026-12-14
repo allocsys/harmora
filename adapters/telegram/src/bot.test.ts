@@ -1776,3 +1776,28 @@ test("friends pair only after the invited one agrees, then blend, and deleting r
   await say(2, "/delete");
   assert.equal((await friendsOf(1)).length, 0);
 });
+
+test("inline mode shares liked songs, and searches what was typed last", async () => {
+  const sent: Record<string, any>[] = [];
+  const registry = new ProviderRegistry();
+  registry.register({
+    ...provider,
+    search: async (query) => [{ title: `${query} <song>`, artist: "Ebi", tags: [], externalIds: { deezer: "5" } }],
+  });
+  const store = new InMemoryUserStore();
+  const dispatch = createBot({
+    api: async (_method, params = {}) => void sent.push(params),
+    engine: new RecommendationEngine({ registry, store }),
+    store,
+    inlineDelayMs: 5,
+  });
+  const ask = (id: string, query: string) =>
+    dispatch({ update_id: 1, inline_query: { id, from: { id: 7 }, query } });
+  await ask("a", "");
+  assert.deepEqual(sent[0]?.results, []);
+  await Promise.all([ask("b", "sha"), ask("c", "shab")]);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1]?.inline_query_id, "c");
+  assert.match(sent[1]?.results[0].input_message_content.message_text, /shab &lt;song&gt;/);
+  assert.equal(sent[1]?.results[0].reply_markup.inline_keyboard[0][0].url, "https://www.deezer.com/track/5");
+});

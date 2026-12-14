@@ -24,6 +24,7 @@ const token = env("TELEGRAM_BOT_TOKEN");
 if (!token) throw new Error("TELEGRAM_BOT_TOKEN is required");
 // Render sets RENDER_EXTERNAL_URL itself; other hosts set WEBHOOK_URL.
 const publicUrl = (env("WEBHOOK_URL") ?? env("RENDER_EXTERNAL_URL"))?.replace(/\/+$/, "");
+const UPDATES = ["message", "callback_query", "inline_query"];
 const port = Number(env("PORT") ?? 3000);
 
 let store: UserStore;
@@ -102,7 +103,7 @@ if (publicUrl) {
   const set = await retry("setWebhook", {
     url: `${publicUrl}${WEBHOOK_PATH}`,
     secret_token: secret,
-    allowed_updates: ["message", "callback_query"],
+    allowed_updates: UPDATES,
   });
   if (set) console.log("webhook set");
 } else {
@@ -110,7 +111,7 @@ if (publicUrl) {
   let offset = 0;
   while (!stop.signal.aborted) {
     try {
-      const updates = (await api("getUpdates", { offset, timeout: 30 }, 40_000)) as Update[];
+      const updates = (await api("getUpdates", { offset, timeout: 30, allowed_updates: UPDATES }, 40_000)) as Update[];
       for (const update of updates) {
         offset = update.update_id + 1;
         void dispatch(update);

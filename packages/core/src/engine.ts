@@ -1065,6 +1065,12 @@ export class RecommendationEngine {
   }
 
   /** Songs the listener likes: the ones they named, then those rated 4 or 5, newest first. */
+  /** Songs matching typed words, for sharing; needs no profile and stores nothing. */
+  async searchSongs(query: string, limit: number): Promise<readonly Track[]> {
+    const { candidates } = await this.#registry.queryTracks("search", query, limit);
+    return candidates.slice(0, limit).map((candidate) => candidate.track);
+  }
+
   async likedSongs(userId: UserId): Promise<readonly LikedSong[]> {
     const profile = await this.#profile(userId);
     const songs = new Map<string, LikedSong>();
