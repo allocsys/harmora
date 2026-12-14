@@ -6,6 +6,7 @@ import { BATTLE_SONGS, asBattle, battleView, createBattle, playMatch } from "./b
 import type { Battle } from "./battle.ts";
 import { asQuiz, createQuiz, guess, nextRound, quizView, scoreOf } from "./quiz.ts";
 import type { Quiz } from "./quiz.ts";
+import { createFriends } from "./friends.ts";
 import { createMenu, menuButton } from "./menu.ts";
 import { listenBrainzArtists, seedFromAudio, seedFromLink } from "./seed.ts";
 import type { SeedTrack } from "./seed.ts";
@@ -145,7 +146,7 @@ function question({ lows, total, trait }: Asking, lang: Lang): { text: string; b
 }
 
 /** What a search is for: a batch of suggestions, a taste check, a "this or that" battle, or a blind set. */
-type SearchKind = "batch" | "calibrate" | "battle" | "blind" | "rediscover" | "quiz";
+type SearchKind = "batch" | "calibrate" | "battle" | "blind" | "rediscover" | "quiz" | "blend";
 
 /** One batch of suggestions, browsed inside a single message. */
 interface Deck {
@@ -165,6 +166,8 @@ interface Deck {
   readonly albums?: boolean;
   /** The calendar occasion the deck is for. */
   readonly occasion?: Occasion | undefined;
+  /** The friend this blend was made with. */
+  readonly blend?: string | undefined;
   /** Songs the listener already liked, brought back. */
   readonly rediscover?: boolean;
   /** The stars the bot expects each song to get, made before any of them is rated. */
@@ -199,7 +202,7 @@ function card(deck: Deck) {
   nav.push(
     index < songs.length - 1
       ? { text: t.next, callback_data: `${turn}:${index + 1}` }
-      : { text: t.more, callback_data: deck.blind ? "blind" : deck.rediscover ? "redisc" : deck.chart ? `rg:${deck.chart}` : deck.emerging ? "em" : deck.albums ? "alb" : deck.occasion ? `oc:${deck.occasion}` : "go" },
+      : { text: t.more, callback_data: deck.blind ? "blind" : deck.rediscover ? "redisc" : deck.chart ? `rg:${deck.chart}` : deck.emerging ? "em" : deck.albums ? "alb" : deck.occasion ? `oc:${deck.occasion}` : deck.blend ? `bl:${deck.blend}` : "go" },
   );
   const starStyle = (n: number) => (n <= 2 ? { style: "danger" as const } : n >= 4 ? { style: "success" as const } : {});
   const stars: Button[] = [1, 2, 3, 4, 5].map((n) => ({
@@ -521,13 +524,14 @@ export function createBot({
   }
 
   /** With `cardId`, the new batch takes over that card instead of arriving as a new message. */
-  const menu = createMenu({ engine, send, edit, ensureProfile, langOf, avoid, importUser });
+  const friends = createFriends({ api, engine, store, send, langOf, log });
+  const menu = createMenu({ engine, send, edit, ensureProfile, langOf, avoid, importUser, beforeDelete: friends.forget });
 
   /**
    * `release` lets this person's next updates run while the search goes on, so
    * ratings and paging don't wait for it. Only one search runs at a time.
    */
-  async function suggest(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number, kind: SearchKind = "batch", only: Pick<RecommendOptions, "moodOnly" | "like" | "chart" | "emerging" | "albums" | "artist" | "occasion"> = {}): Promise<void> {
+  async function suggest(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number, kind: SearchKind = "batch", only: Pick<RecommendOptions, "moodOnly" | "like" | "chart" | "emerging" | "albums" | "artist" | "occasion"> & { readonly blend?: string } = {}): Promise<void> {
     const t = TEXT[langOf(user)];
     if (searching.has(user.id)) return void (await send(chatId, t.busy));
     // Everyone shares the sources' quotas: past a few searches at once, wait for one to end.
@@ -541,13 +545,13 @@ export function createBot({
     }
   }
 
-  async function search(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId: number | undefined, kind: SearchKind, only: Pick<RecommendOptions, "moodOnly" | "like" | "chart" | "emerging" | "albums" | "artist" | "occasion">): Promise<void> {
+  async function search(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId: number | undefined, kind: SearchKind, only: Pick<RecommendOptions, "moodOnly" | "like" | "chart" | "emerging" | "albums" | "artist" | "occasion"> & { readonly blend?: string }): Promise<void> {
     const lang = langOf(user);
     const calibrating = kind === "calibrate";
     // Taste checks, games and blind sets are how a brand-new listener can start, profile or not.
     let exploring = kind === "calibrate" || kind === "battle" || kind === "quiz";
     // Looking around a country needs nothing about the listener either.
-    const touring = only.chart !== undefined || only.artist !== undefined || only.occasion !== undefined;
+    const touring = only.chart !== undefined || only.artist !== undefined || only.occasion !== undefined || only.blend !== undefined;
     const profile = exploring || touring || kind === "blind" ? await ensureProfile(user) : await findProfile(user);
     const nothingToGoOn =
       profile &&
@@ -578,7 +582,7 @@ export function createBot({
               ? { text: TEXT[lang].blindButton, callback_data: "blind" }
               : kind === "rediscover"
                 ? { text: TEXT[lang].rediscoverButton, callback_data: "redisc" }
-                : { text: TEXT[lang].more, callback_data: only.chart ? `rg:${only.chart}` : only.emerging ? "em" : only.albums ? "alb" : only.occasion ? `oc:${only.occasion}` : "go" },
+                : { text: TEXT[lang].more, callback_data: only.chart ? `rg:${only.chart}` : only.emerging ? "em" : only.albums ? "alb" : only.occasion ? `oc:${only.occasion}` : only.blend ? `bl:${only.blend}` : "go" },
         ],
       ],
     };
@@ -595,7 +599,9 @@ export function createBot({
       result =
         kind === "rediscover"
           ? { songs: await engine.rediscover(profile.userId, SONGS_PER_REQUEST), failures: [] }
-          : await engine.recommend(profile.userId, {
+          : only.blend !== undefined
+            ? await engine.blend(profile.userId, only.blend, SONGS_PER_REQUEST)
+            : await engine.recommend(profile.userId, {
               count:
                 kind === "blind"
                   ? BLIND_CANDIDATES
@@ -677,7 +683,7 @@ export function createBot({
       await api("deleteMessage", { chat_id: chatId, message_id: messageId }).catch(() => {});
       return;
     }
-    const deck: Deck = { songs, ratings: new Map(), lang, index: 0, ...(calibrating ? { calibrating } : {}), ...(kind === "blind" ? { blind: true } : {}), ...(kind === "rediscover" ? { rediscover: true } : {}), ...(only.emerging ? { emerging: true } : {}), ...(only.albums ? { albums: true } : {}), chart: only.chart, occasion: only.occasion };
+    const deck: Deck = { songs, ratings: new Map(), lang, index: 0, ...(calibrating ? { calibrating } : {}), ...(kind === "blind" ? { blind: true } : {}), ...(kind === "rediscover" ? { rediscover: true } : {}), ...(only.emerging ? { emerging: true } : {}), ...(only.albums ? { albums: true } : {}), chart: only.chart, occasion: only.occasion, blend: only.blend };
     // Guessed now, before any rating of this batch changes the taste. Blind sets keep the guess hidden.
     if (kind === "batch" && !calibrating && !profile.hideGuesses) {
       const guesses = await engine
@@ -1039,12 +1045,16 @@ export function createBot({
     menu.forget(user);
     awaitingNote.delete(user.id);
     if (command === "start") {
-      await ensureProfile(user);
+      const { userId } = await ensureProfile(user);
+      const invite = /^f_([A-Za-z0-9-]+)_([0-9a-f]+)$/.exec(argument);
+      if (invite) return friends.opened(chatId, user, userId, invite[1]!, invite[2]!);
       await send(chatId, t.welcome, [[menuButton(lang)]]);
     } else if (command === "menu") {
       await menu.open(chatId, user);
     } else if (command === "battle") {
       await suggest(chatId, user, release, "", undefined, "battle");
+    } else if (command === "friends") {
+      await friends.home(chatId, user, (await ensureProfile(user)).userId);
     } else if (command === "guess") {
       await suggest(chatId, user, release, "", undefined, "quiz");
     } else if (command === "blind") {
@@ -1065,7 +1075,10 @@ export function createBot({
       await importUser(chatId, user, argument);
     } else if (command === "delete") {
       const profile = await findProfile(user);
-      if (profile) await engine.deleteUser(profile.userId);
+      if (profile) {
+        await friends.forget(profile.userId);
+        await engine.deleteUser(profile.userId);
+      }
       await send(chatId, t.deleted);
     } else {
       await send(chatId, t.help, [[menuButton(lang)]]);
@@ -1156,6 +1169,23 @@ export function createBot({
       if (chatId === undefined) return;
       const card = query.message?.photo ? messageId : undefined;
       return suggest(chatId, query.from, release, "", card, "batch", { occasion: occasion as Occasion });
+    }
+
+    const social = /^(?:(fr|fi|fn)|(fx|bl):([A-Za-z0-9-]+)|(fy):([A-Za-z0-9-]+):([0-9a-f]+))$/.exec(data);
+    if (social) {
+      await answer();
+      if (chatId === undefined) return;
+      const [, plain, verb, other, yes, from, token] = social;
+      if (plain === "fn") return void (await send(chatId, t.declined));
+      const { userId } = await ensureProfile(query.from);
+      if (plain === "fr") return friends.home(chatId, query.from, userId);
+      if (plain === "fi") return friends.invite(chatId, query.from, userId);
+      if (yes) return friends.accept(chatId, query.from, userId, from!, token!);
+      if (verb === "fx") return friends.stop(chatId, query.from, userId, other!);
+      // A blend only with someone who is still sharing.
+      if (!(await friends.list(userId)).some((f) => f.userId === other)) return void (await send(chatId, t.inviteGone));
+      const card = query.message?.photo ? messageId : undefined;
+      return suggest(chatId, query.from, release, "", card, "batch", { blend: other! });
     }
 
     if (data === "alb") {

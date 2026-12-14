@@ -1340,7 +1340,7 @@ test("the menu's sub-menus cover what the commands did", async () => {
   await say("/menu");
   assert.deepEqual(data(), ["go", "m:md", "m:p", "m:m", "m:o"]);
   await press("m:p");
-  assert.deepEqual(data(), ["cal", "battle", "blind", "guess", "m:look", "em", "alb", "m:home"]);
+  assert.deepEqual(data(), ["cal", "battle", "blind", "guess", "fr", "m:look", "em", "alb", "m:home"]);
   await press("m:v:0");
   assert.ok(data().includes("m:vadd") && data().includes("m:m"));
   await press("m:vadd");
@@ -1722,4 +1722,57 @@ test("an occasion deck opens from the mood menu, even for a new listener", async
   sent.length = 0;
   await press("oc:yalda");
   assert.ok(sent.some((s) => s.method !== "answerCallbackQuery"));
+});
+
+test("friends pair only after the invited one agrees, then blend, and deleting removes them", async () => {
+  const sent: { method: string; params: Record<string, any> }[] = [];
+  const registry = new ProviderRegistry();
+  registry.register(provider);
+  const store = new InMemoryUserStore();
+  const dispatch = createBot({
+    api: async (method, params = {}) => {
+      sent.push({ method, params });
+      return method === "getMe" ? { username: "TestBot" } : { message_id: 100 };
+    },
+    engine: new RecommendationEngine({ registry, store, random: () => 0 }),
+    store,
+    log: () => {},
+  });
+  let id = 0;
+  const say = (who: number, text: string) =>
+    dispatch({
+      update_id: ++id,
+      message: { message_id: id, from: { id: who, first_name: `U${who}` }, chat: { id: who, type: "private" }, text },
+    });
+  const press = (who: number, data: string) =>
+    dispatch({
+      update_id: ++id,
+      callback_query: { id: "cb", from: { id: who, first_name: `U${who}` }, data, message: { message_id: 100, chat: { id: who, type: "private" } } },
+    });
+  const userId = async (who: number) => (await store.findUserByAccount("telegram", String(who)))!;
+  const friendsOf = async (who: number) => ((await store.getSession(await userId(who), "friends")) ?? []) as unknown[];
+  await say(1, "Googoosh, Ebi");
+  await say(2, "Ebi, Dariush");
+
+  await press(1, "fi");
+  const payload = /t\.me\/TestBot\?start=(\S+)/.exec(String(sent.at(-1)!.params.text))![1]!;
+  assert.ok(payload.length <= 64);
+  sent.length = 0;
+  await say(2, `/start ${payload}`);
+  const agree = sent.at(-1)!.params.reply_markup.inline_keyboard[0][0].callback_data;
+  assert.ok(Buffer.byteLength(agree) <= 64);
+  assert.equal((await friendsOf(1)).length, 0);
+
+  sent.length = 0;
+  await press(2, agree);
+  assert.deepEqual(sent.filter((s) => s.method === "sendMessage").map((s) => s.params.chat_id), [2, 1]);
+  assert.match(String(sent.at(-1)!.params.text), /U2: 50% match\nShared artists: Ebi/);
+
+  sent.length = 0;
+  await press(1, `bl:${await userId(2)}`);
+  const card = sent.find((s) => s.method === "sendPhoto")!;
+  assert.match(card.params.caption, /both like|side/);
+
+  await say(2, "/delete");
+  assert.equal((await friendsOf(1)).length, 0);
 });
