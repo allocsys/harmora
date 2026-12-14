@@ -46,7 +46,7 @@ export type { Collections, Compatibility, GuessStats, Occasion, UserList, Inferr
 export { withCache, withStoredArtistInfo } from "./cache.ts";
 export type { ArtistInfoStore, CacheOptions } from "./cache.ts";
 export { activeAnswers } from "./feedback.ts";
-export { WEIGHTS, buildTaste } from "./scoring.ts";
+export { RECENCY, WEIGHTS, buildTaste } from "./scoring.ts";
 export type { Weights } from "./scoring.ts";
 export { TUNABLE_WEIGHTS, evaluateScoring, tuneWeights } from "./evaluate.ts";
 export type {
