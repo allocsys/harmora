@@ -1,4 +1,4 @@
-import { normalizeText } from "@harmora/core";
+import { isOtherVersion, normalizeText, workTitle } from "@harmora/core";
 import type { Artist, Provider, Release, ReleaseKind, Track, TrackRef } from "@harmora/core";
 import { QuotaBusyError, createDeezerQuota } from "./quota.ts";
 import type { Quota } from "./quota.ts";
@@ -288,6 +288,19 @@ export function createDeezerProvider(options: DeezerOptions = {}): Provider {
         const name = str(raw.name);
         return name === undefined ? [] : [{ name, tags: [], externalIds: ids(raw.id) }];
       });
+    },
+
+    /** Deezer has no cover relations, so these are only songs with the same title. */
+    async trackVersions(track: TrackRef, limit: number) {
+      const max = checkLimit(limit);
+      const title = workTitle(track.title).replaceAll('"', " ");
+      const found = toTracks(await call("/search", { q: `track:"${title}"`, limit: MAX_LIMIT }));
+      const byArtist = new Map<string, Track>();
+      for (const t of found) {
+        const key = normalizeText(t.artist);
+        if (isOtherVersion(track, t) && !byArtist.has(key)) byArtist.set(key, t);
+      }
+      return [...byArtist.values()].slice(0, max).map((t) => ({ track: t, confirmed: false }));
     },
 
     async previewUrl(track: Track) {

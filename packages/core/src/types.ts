@@ -86,3 +86,10 @@ export interface Release {
   /** Identifiers in external systems, keyed by system, e.g. { deezer: "..." }. */
   readonly externalIds: Readonly<Record<string, string>>;
 }
+
+/** Another artist's recording of a song with the same title. */
+export interface TrackVersion {
+  readonly track: Track;
+  /** A source says it is the same composition; otherwise only the title matches. */
+  readonly confirmed: boolean;
+}

@@ -1,5 +1,5 @@
-import { normalizeText } from "@harmora/core";
-import type { Artist, ArtistInfo, Provider, Track } from "@harmora/core";
+import { isOtherVersion, normalizeText, workTitle } from "@harmora/core";
+import type { Artist, ArtistInfo, Provider, Track, TrackRef } from "@harmora/core";
 
 const DEFAULT_BASE_URL = "https://musicbrainz.org/ws/2/";
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -249,9 +249,9 @@ export function createMusicBrainzProvider(options: MusicBrainzOptions): Provider
    * meanwhile; it returns undefined when there is nothing left to ask, and then no
    * request is sent and the turn is given back.
    */
-  async function searchEntity(
-    entity: "artist" | "recording",
-    request: () => { query: string; limit: number } | undefined,
+  async function fetchEntity(
+    entity: string,
+    request: () => Record<string, string | number> | undefined,
   ): Promise<unknown> {
     const url = new URL(entity, baseUrl);
     const asked = now();
@@ -269,9 +269,7 @@ export function createMusicBrainzProvider(options: MusicBrainzOptions): Provider
           giveBack();
           return undefined;
         }
-        const { query, limit } = wanted;
-        url.searchParams.set("query", query);
-        url.searchParams.set("limit", String(limit));
+        for (const [key, value] of Object.entries(wanted)) url.searchParams.set(key, String(value));
         url.searchParams.set("fmt", "json");
       }
       response = await doFetch(url, {
@@ -284,12 +282,12 @@ export function createMusicBrainzProvider(options: MusicBrainzOptions): Provider
       await sleep(retryDelay(response, attempt));
     }
     if (!response.ok) {
-      throw new MusicBrainzError(`MusicBrainz ${entity} search failed with HTTP ${response.status}`, response.status);
+      throw new MusicBrainzError(`MusicBrainz ${entity} request failed with HTTP ${response.status}`, response.status);
     }
     try {
       return await response.json();
     } catch {
-      throw new MusicBrainzError(`MusicBrainz ${entity} search returned a non-JSON response`, response.status);
+      throw new MusicBrainzError(`MusicBrainz ${entity} request returned a non-JSON response`, response.status);
     }
   }
 
@@ -309,7 +307,7 @@ export function createMusicBrainzProvider(options: MusicBrainzOptions): Provider
   }
 
   async function lookUpAlone(name: string): Promise<ArtistInfo | undefined> {
-    return matchFor(await searchEntity("artist", () => ({ query: clause(name), limit: ARTIST_MATCHES })), name);
+    return matchFor(await fetchEntity("artist", () => ({ query: clause(name), limit: ARTIST_MATCHES })), name);
   }
 
   /** One request for everyone waiting (up to a batch) when the turn comes. */
@@ -321,7 +319,7 @@ export function createMusicBrainzProvider(options: MusicBrainzOptions): Provider
       batch = waiting.splice(0, ARTIST_BATCH);
     };
     try {
-      const data = await searchEntity("artist", () => {
+      const data = await fetchEntity("artist", () => {
         take();
         // Asked about too long ago: the caller has moved on, so don't spend the turn on it.
         const stale = batch.filter((w) => now() - w.at > maxWaitMs);
@@ -371,14 +369,14 @@ export function createMusicBrainzProvider(options: MusicBrainzOptions): Provider
       checkLimit(limit);
       const name = tag.trim();
       if (name === "") return [];
-      return toTracks(await searchEntity("recording", () => ({ query: `tag:${phrase(name)}`, limit })), [name]);
+      return toTracks(await fetchEntity("recording", () => ({ query: `tag:${phrase(name)}`, limit })), [name]);
     },
 
     async searchArtists(query: string, limit: number): Promise<readonly Artist[]> {
       checkLimit(limit);
       const text = query.trim();
       if (text === "") return [];
-      const data = await searchEntity("artist", () => ({ query: escapeQuery(text), limit }));
+      const data = await fetchEntity("artist", () => ({ query: escapeQuery(text), limit }));
       return records(isRecord(data) ? data.artists : undefined)
         .sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0))
         .flatMap((raw) => {
@@ -397,11 +395,42 @@ export function createMusicBrainzProvider(options: MusicBrainzOptions): Provider
         });
     },
 
+    /** Recordings linked to the same work: the song, then its work, then everyone who recorded it. */
+    async trackVersions(track: TrackRef, limit: number) {
+      checkLimit(limit);
+      const title = workTitle(track.title);
+      const artist = track.artist.trim();
+      if (title === "" || artist === "") return [];
+      const matches = toTracks(
+        await fetchEntity("recording", () => ({
+          query: `recording:${phrase(title)} AND artist:${phrase(artist)}`,
+          limit: ARTIST_MATCHES,
+        })),
+      );
+      const own = matches.find(
+        (t) => workTitle(t.title) === title && normalizeText(t.artist) === normalizeText(artist),
+      )?.externalIds.musicbrainz;
+      if (own === undefined) return [];
+      const recording = await fetchEntity(`recording/${encodeURIComponent(own)}`, () => ({ inc: "work-rels" }));
+      const work = records(isRecord(recording) ? recording.relations : undefined)
+        .map((r) => (isRecord(r.work) ? str(r.work.id) : undefined))
+        .find((id) => id !== undefined);
+      if (work === undefined) return [];
+      const all = toTracks(await fetchEntity("recording", () => ({ work, inc: "artist-credits", limit: MAX_LIMIT })));
+      const byArtist = new Map<string, Track>();
+      for (const t of all) {
+        const key = normalizeText(t.artist);
+        // A linked cover may be titled in another language, so only the artist has to differ.
+        if (isOtherVersion({ title: t.title, artist }, t) && !byArtist.has(key)) byArtist.set(key, t);
+      }
+      return [...byArtist.values()].slice(0, limit).map((t) => ({ track: t, confirmed: true }));
+    },
+
     async search(query: string, limit: number) {
       checkLimit(limit);
       const text = query.trim();
       if (text === "") return [];
-      return toTracks(await searchEntity("recording", () => ({ query: escapeQuery(text), limit })));
+      return toTracks(await fetchEntity("recording", () => ({ query: escapeQuery(text), limit })));
     },
   };
 }

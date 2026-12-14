@@ -28,6 +28,7 @@ const CAPABILITIES: Record<Exclude<ProviderCapability, "previewUrl">, true> = {
   artistTopTracks: true,
   artistInfo: true,
   artistReleases: true,
+  trackVersions: true,
   tagsForTrack: true,
   tracksByTag: true,
   chartsByCountry: true,

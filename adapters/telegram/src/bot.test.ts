@@ -1846,3 +1846,35 @@ test("a file parameter is uploaded as a form", async () => {
   assert.equal(body.get("chat_id"), "7");
   assert.equal(body.get("reply_markup"), '{"inline_keyboard":[]}');
 });
+
+test("a card lists other versions of its song, covers apart from same titles", async () => {
+  const sent: { method: string; params: Record<string, any> }[] = [];
+  const registry = new ProviderRegistry();
+  registry.register({
+    ...provider,
+    similarArtists: async () => [],
+    trackVersions: async (track) => [
+      { track: { title: track.title, artist: "Maybe", tags: [], externalIds: { deezer: "5" } }, confirmed: false },
+      { track: { title: track.title, artist: "<Cover>", tags: [], externalIds: {} }, confirmed: true },
+    ],
+  });
+  const store = new InMemoryUserStore();
+  const dispatch = createBot({
+    api: async (method, params = {}) => {
+      sent.push({ method, params });
+      return { message_id: 100 };
+    },
+    engine: new RecommendationEngine({ registry, store, random: () => 0 }),
+    store,
+    log: () => {},
+  });
+  const from = { id: 7 };
+  const chat = { id: 7, type: "private" };
+  await dispatch({ update_id: 1, message: { message_id: 1, from, chat, text: "/artist Kaveh" } });
+  const card = sent.find((s) => s.method === "sendPhoto")!.params;
+  const button = card.reply_markup.inline_keyboard.flat().find((b: any) => b.callback_data?.startsWith("tv:"));
+  sent.length = 0;
+  await dispatch({ update_id: 2, callback_query: { id: "cb", from, data: button.callback_data, message: { message_id: 100, chat, photo: [{}] } } });
+  const text = String(sent.find((s) => s.method === "sendMessage")!.params.text);
+  assert.match(text, /Covers[\s\S]*&lt;Cover&gt;[\s\S]*Same title[\s\S]*deezer\.com\/track\/5">Maybe/);
+});

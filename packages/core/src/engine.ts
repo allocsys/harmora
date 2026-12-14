@@ -216,6 +216,21 @@ export interface MonthlySummary {
   readonly songs: readonly Track[];
 }
 
+export interface SongVersion {
+  readonly track: Track;
+  readonly confirmed: boolean;
+  /** Sung or written in the other script (Persian or Latin) from the song asked about. */
+  readonly crosses: boolean;
+}
+
+/** Other artists' versions of a song. See `versionsOf`. */
+export interface SongVersions {
+  readonly original: Track;
+  readonly versions: readonly SongVersion[];
+  /** Every source failed, so an empty list says nothing. */
+  readonly failed: boolean;
+}
+
 /** Fresh releases by artists the listener likes. See `newReleases`. */
 export interface NewReleases {
   /** Newest first. */
@@ -342,6 +357,12 @@ const PREVIEW_ON_TAP = "on-tap";
 function withoutPreview(track: Track): Track {
   const { previewUrl: _expired, ...rest } = track;
   return rest;
+}
+
+const MAX_VERSIONS = 10;
+
+function isPersianScript(track: TrackRef): boolean {
+  return /[\u0600-\u06FF]/.test(`${track.title} ${track.artist}`);
 }
 
 /** Same artist and title give the same id, whatever the spelling variant. */
@@ -1242,6 +1263,24 @@ export class RecommendationEngine {
       }
     }
     return { releases: [...found.values()].sort((a, b) => b.releasedOn.localeCompare(a.releasedOn)), failed };
+  }
+
+  /**
+   * Other artists' recordings of a song the listener was shown: confirmed covers first, and within
+   * each group the ones that cross between Persian and Latin script. Avoided artists are left out.
+   */
+  async versionsOf(userId: UserId, id: string): Promise<SongVersions> {
+    const [profile, song] = await Promise.all([this.#profile(userId), this.#store.getSong(userId, id)]);
+    if (song === undefined) throw new UnknownSongError(id);
+    const avoided = new Set(profile.avoidArtists.map(normalizeText));
+    const script = isPersianScript(song.track);
+    const { items, failures } = await this.#registry.queryTrackVersions(song.track, MAX_VERSIONS);
+    const versions = items
+      .filter((v) => !avoided.has(normalizeText(v.track.artist)) && !(profile.hideExplicit && v.track.explicit))
+      .map((v) => ({ ...v, crosses: isPersianScript(v.track) !== script }))
+      .sort((a, b) => Number(b.confirmed) - Number(a.confirmed) || Number(b.crosses) - Number(a.crosses))
+      .slice(0, MAX_VERSIONS);
+    return { original: song.track, versions, failed: items.length === 0 && failures.length > 0 };
   }
 
   async setReleaseAlerts(userId: UserId, on: boolean): Promise<void> {
