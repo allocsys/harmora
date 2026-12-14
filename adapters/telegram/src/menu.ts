@@ -259,6 +259,8 @@ export interface MenuOptions {
   readonly send: (chatId: number, text: string, buttons?: Button[][]) => Promise<unknown>;
   readonly edit: (method: string, chatId: number, messageId: number, content: Record<string, unknown>) => Promise<void>;
   readonly ensureProfile: (user: TelegramUser) => Promise<UserProfile>;
+  /** Runs before a listener's data is erased. */
+  readonly beforeDelete: (userId: string) => Promise<void>;
   readonly langOf: (user: TelegramUser) => Lang;
   /** The two actions that typed answers share with the commands. */
   readonly avoid: (chatId: number, user: TelegramUser, text: string) => Promise<void>;
@@ -268,7 +270,7 @@ export interface MenuOptions {
 /** In the order of the `moods` labels. */
 const MOODS = ["happy", "sad", "calm", "energetic", "romantic", "focus"];
 
-export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, importUser }: MenuOptions) {
+export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, importUser, beforeDelete }: MenuOptions) {
   // What the next typed message is meant to add. In memory only.
   const awaiting = new Map<number, "artist" | "song" | "age" | "avoid" | "import" | "list">();
   /** The song to put on the list whose name is awaited, by person. */
@@ -307,6 +309,7 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
       [{ text: TEXTS[lang].battleButton, callback_data: "battle" }],
       [{ text: TEXTS[lang].blindButton, callback_data: "blind" }],
       [{ text: TEXTS[lang].quizButton, callback_data: "guess" }],
+      [{ text: TEXTS[lang].friends, callback_data: "fr" }],
       [{ text: TEXT[lang].explore, callback_data: "m:look" }],
       [{ text: TEXT[lang].radarButton, callback_data: "em" }],
       [{ text: TEXT[lang].albumButton, callback_data: "alb" }],
@@ -865,6 +868,7 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
           buttons: [[{ text: TEXT[lang].eraseYes, callback_data: "m:delyes" }], [back(lang, "m:o")]],
         };
       case "delyes":
+        await beforeDelete(profile.userId);
         await engine.deleteUser(profile.userId);
         return { text: TEXTS[lang].deleted, buttons: [] };
       default:

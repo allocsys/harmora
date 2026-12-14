@@ -33,6 +33,25 @@ const en = {
   rediscoverHint: "From your liked songs. Still a favorite?",
   rediscoverNone: "Rate a few songs 4 or 5 first, then I can bring them back.",
   lyrics: "📝 Lyrics",
+  friends: "🤝 Friends",
+  friendsNone: "No friends here yet. Send someone your invite link to compare taste.",
+  friendsHome: "Your friends. Blend makes a deck from both of your artists.",
+  invite: "✉️ Invite a friend",
+  inviteText: "Send this link to a friend. It works for 7 days:",
+  inviteGone: "That invite no longer works. Ask for a new link.",
+  inviteSelf: "That's your own link. Send it to a friend.",
+  inviteAsk: "{name} wants to compare music taste with you. If you agree, you both see a match score, the artists and styles you share, and can make mixed decks from both your artists. Either of you can stop it under Friends.",
+  agree: "✅ Share",
+  decline: "No thanks",
+  declined: "Nothing was shared.",
+  blendWith: "Blend with",
+  stopSharing: "✖️ Stop",
+  stopped: "Stopped sharing.",
+  friendsFull: "One of you has the most friends allowed. Remove one first.",
+  matchTitle: "You and {name}: {score}% match",
+  matchUnknown: "You're connected with {name}. There's no match score until you both like a few artists.",
+  sharedArtists: "Shared artists:",
+  sharedStyles: "Shared styles:",
   addToList: "📁 Add to list",
   guess: "🔮 My guess:",
   guessOn: "you gave",
@@ -130,6 +149,25 @@ const fa: typeof en = {
   rediscoverHint: "از آهنگ‌های محبوبت. هنوز دوستش داری؟",
   rediscoverNone: "اول چند آهنگ را ۴ یا ۵ امتیاز بده تا بتوانم برگردانمشان.",
   lyrics: "📝 متن آهنگ",
+  friends: "🤝 دوستان",
+  friendsNone: "هنوز دوستی اینجا نیست. لینک دعوتت را برای کسی بفرست تا سلیقه‌ها را مقایسه کنید.",
+  friendsHome: "دوستانت. «ترکیب» دسته‌ای از خواننده‌های هر دوی شما می‌سازد.",
+  invite: "✉️ دعوت دوست",
+  inviteText: "این لینک را برای دوستت بفرست. تا ۷ روز کار می‌کند:",
+  inviteGone: "این دعوت دیگر کار نمی‌کند. لینک تازه بخواه.",
+  inviteSelf: "این لینک خودت است. برای دوستت بفرست.",
+  inviteAsk: "{name} می‌خواهد سلیقه‌ی موسیقی‌تان را مقایسه کند. اگر قبول کنی، هر دو درصد هماهنگی و خواننده‌ها و سبک‌های مشترک را می‌بینید و می‌توانید دسته‌ی ترکیبی از خواننده‌های هر دو بسازید. هر کدام می‌توانید از بخش دوستان آن را قطع کنید.",
+  agree: "✅ قبول",
+  decline: "نه، ممنون",
+  declined: "چیزی به اشتراک گذاشته نشد.",
+  blendWith: "ترکیب با",
+  stopSharing: "✖️ قطع",
+  stopped: "اشتراک قطع شد.",
+  friendsFull: "یکی از شما به بیشترین تعداد دوست رسیده. اول یکی را حذف کنید.",
+  matchTitle: "تو و {name}: {score}٪ هماهنگی",
+  matchUnknown: "با {name} وصل شدی. تا هر دو چند خواننده را نپسندید، درصدی در کار نیست.",
+  sharedArtists: "خواننده‌های مشترک:",
+  sharedStyles: "سبک‌های مشترک:",
   addToList: "📁 افزودن به فهرست",
   guess: "🔮 حدس من:",
   guessOn: "تو دادی",
@@ -238,6 +276,12 @@ export function describeReason(reason: RecommendationReason, lang: Lang): string
       return isFa ? `سبک ${reason.tag}` : `${reason.tag} you like`;
     case "occasion":
       return OCCASION_NAMES[lang][reason.occasion];
+    case "blend":
+      return reason.from === "both"
+        ? isFa ? "هر دو دوست دارید" : "You both like this artist"
+        : reason.from === "you"
+          ? isFa ? "از طرف تو" : "From your side"
+          : isFa ? "از طرف دوستت" : "From your friend's side";
     case "mood":
       return isFa ? `حال‌وهوای ${reason.mood}` : `${reason.mood} mood`;
     case "country-chart":

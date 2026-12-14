@@ -3,6 +3,7 @@
 export interface TelegramUser {
   readonly id: number;
   readonly language_code?: string;
+  readonly first_name?: string;
 }
 
 export interface Message {

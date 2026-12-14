@@ -1,3 +1,4 @@
+import { matchTastes } from "./social.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { resolveArtistKeys } from "./aliases.ts";
 import { activeAnswers, sharedTrait, traitsOf } from "./feedback.ts";
@@ -76,6 +77,14 @@ export const OCCASIONS = {
 } as const;
 export type Occasion = keyof typeof OCCASIONS;
 
+/** How much two listeners have in common. */
+export interface Compatibility {
+  /** 0 to 100. */
+  readonly score: number;
+  readonly artists: readonly string[];
+  readonly tags: readonly string[];
+}
+
 /** Why a song was picked, as data. Adapters turn this into words. */
 export type RecommendationReason =
   | { readonly kind: "similar-track"; readonly seed: TrackRef }
@@ -84,6 +93,7 @@ export type RecommendationReason =
   | { readonly kind: "tag"; readonly tag: string }
   | { readonly kind: "mood"; readonly mood: string }
   | { readonly kind: "occasion"; readonly occasion: Occasion }
+  | { readonly kind: "blend"; readonly from: "you" | "friend" | "both" }
   | { readonly kind: "country-chart"; readonly country: string }
   | { readonly kind: "artist-catalog"; readonly artist: string };
 
@@ -200,6 +210,10 @@ const GUESS_SESSION = "guess-stats";
 /** Songs the listener said they already know; the newest are kept. */
 /** How far down a chart to look when exploring one country. */
 const CHART_DEPTH = 50;
+/** Artists each side brings to a blend, and songs from each. */
+const BLEND_ARTISTS = 4;
+const BLEND_PER_ARTIST = 2;
+const SHARED_SHOWN = 5;
 const KNOWN_SESSION = "known-songs";
 const MAX_KNOWN_SONGS = 1000;
 const LISTS_SESSION = "user-lists";
@@ -760,6 +774,106 @@ export class RecommendationEngine {
   async deleteList(userId: UserId, listId: string): Promise<void> {
     const lists = await this.userLists(userId);
     await this.#store.saveSession(userId, LISTS_SESSION, lists.filter((l) => l.id !== listId));
+  }
+
+  /** One listener's likings, without the guilty pleasures: those are theirs alone. */
+  async #sharedTaste(userId: UserId) {
+    const profile = await this.#profile(userId);
+    const all = await this.#store.listRatings(userId);
+    const ratings = all.filter((r) => !r.guilty);
+    const remembered = await this.#rememberedAliases(userId);
+    const { keyOf } = await resolveArtistKeys(this.#registry, this.#tasteArtists(profile, ratings), {
+      maxLookups: 0,
+      timeoutMs: this.#aliasTimeoutMs,
+      known: remembered,
+    });
+    const names = new Map<string, string>();
+    for (const name of [...profile.favoriteArtists, ...profile.favoriteTracks.map((t) => t.artist), ...ratings.map((r) => r.track.artist)]) {
+      if (!names.has(keyOf(name))) names.set(keyOf(name), name);
+    }
+    return { profile, all, taste: buildTaste(profile, ratings, keyOf), keyOf, names };
+  }
+
+  /** How alike two listeners are; undefined while either likes nothing yet. */
+  async compatibility(userId: UserId, otherId: UserId): Promise<Compatibility | undefined> {
+    const [mine, theirs] = await Promise.all([this.#sharedTaste(userId), this.#sharedTaste(otherId)]);
+    const match = matchTastes(mine.taste, theirs.taste);
+    return (
+      match && {
+        score: match.score,
+        artists: match.artists.slice(0, SHARED_SHOWN).map((key) => mine.names.get(key) ?? key),
+        tags: match.tags.slice(0, SHARED_SHOWN),
+      }
+    );
+  }
+
+  /**
+   * A deck for `userId` drawn from both listeners' favorite artists: the shared ones first, then
+   * turn and turn about. It skips what `userId` already knows and what either never wants.
+   */
+  async blend(userId: UserId, otherId: UserId, count: number): Promise<RecommendResult> {
+    const [mine, theirs] = await Promise.all([this.#sharedTaste(userId), this.#sharedTaste(otherId)]);
+    const keyOf = mine.keyOf;
+    const top = (side: typeof mine) =>
+      [...side.names]
+        .filter(([key]) => (side.taste.artists.get(key) ?? 0) > 0)
+        .sort(([a], [b]) => (side.taste.artists.get(b) ?? 0) - (side.taste.artists.get(a) ?? 0))
+        .map(([, name]) => name);
+    const own = top(mine);
+    const other = top(theirs);
+    const ownKeys = new Set(own.map(keyOf));
+    const otherKeys = new Set(other.map(keyOf));
+    const seeds = new Map<string, { name: string; from: "you" | "friend" | "both" }>();
+    const seed = (name: string, from: "you" | "friend" | "both") => {
+      if (!seeds.has(keyOf(name))) seeds.set(keyOf(name), { name, from });
+    };
+    for (const name of own.filter((n) => otherKeys.has(keyOf(n))).slice(0, BLEND_ARTISTS)) seed(name, "both");
+    const onlyOwn = own.filter((n) => !otherKeys.has(keyOf(n))).slice(0, BLEND_ARTISTS);
+    const onlyOther = other.filter((n) => !ownKeys.has(keyOf(n))).slice(0, BLEND_ARTISTS);
+    for (let i = 0; i < BLEND_ARTISTS; i++) {
+      if (onlyOwn[i] !== undefined) seed(onlyOwn[i]!, "you");
+      if (onlyOther[i] !== undefined) seed(onlyOther[i]!, "friend");
+    }
+
+    const workOf = (track: TrackRef) => `${keyOf(track.artist)}\u0000${workTitle(track.title)}`;
+    const known = new Set(
+      [...mine.all.map((r) => r.track), ...mine.profile.favoriteTracks, ...(await this.#knownSongs(userId))].map(workOf),
+    );
+    const avoided = new Set([...mine.profile.avoidArtists, ...theirs.profile.avoidArtists].map(keyOf));
+    const seen = this.#seenDays > 0 ? await this.#store.listSeenSongs(userId, this.#now() - this.#seenDays * DAY_MS) : [];
+    const seenWorks = new Set(seen.map((s) => workOf(s.track)));
+    const hideExplicit = mine.profile.hideExplicit || theirs.profile.hideExplicit;
+
+    const failures: ProviderFailure[] = [];
+    const perSeed = await Promise.all(
+      [...seeds].filter(([key]) => !avoided.has(key)).map(async ([, { name, from }]) => {
+        const result = await this.#registry.queryTracks("artistTopTracks", name, PER_SOURCE_LIMIT);
+        failures.push(...result.failures);
+        const songs = result.candidates
+          .map((c) => c.track)
+          .filter((track) => !known.has(workOf(track)) && !avoided.has(keyOf(track.artist)))
+          .filter((track) => !(hideExplicit && track.explicit === true))
+          .filter((track) => !(mine.profile.strictLanguage && mine.profile.languages.length > 0 && !languageAllowed(track, mine.profile.languages)))
+          .sort((a, b) => Number(seenWorks.has(workOf(a))) - Number(seenWorks.has(workOf(b))));
+        return songs.map((track) => ({ track, from }));
+      }),
+    );
+    const chosen = new Map<string, Recommendation>();
+    const works = new Set<string>();
+    for (let round = 0; round < BLEND_PER_ARTIST; round++) {
+      for (const songs of perSeed) {
+        if (chosen.size >= count) break;
+        const next = songs.find((s) => !works.has(workOf(s.track)));
+        if (!next) continue;
+        works.add(workOf(next.track));
+        const id = songId(next.track);
+        chosen.set(id, { songId: id, track: next.track, group: "favorite", score: 0, reasons: [{ kind: "blend", from: next.from }] });
+      }
+    }
+    const songs = apart([...chosen.values()], (song) => keyOf(song.track.artist));
+    // No group: these are not new-artist suggestions to complain about.
+    await this.#store.saveSongs(userId, songs.map(({ songId, track }) => ({ songId, track: withoutPreview(track) })));
+    return { songs, failures };
   }
 
   /**
