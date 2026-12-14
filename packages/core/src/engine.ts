@@ -122,6 +122,8 @@ export interface RecommendOptions {
    * needs the store to keep unrated songs that long.
    */
   readonly seenDays?: number;
+  /** Order the batch to be heard in a row: familiar songs first and last, the newest ones in the middle. */
+  readonly arc?: boolean;
 }
 
 export interface RecommendResult {
@@ -381,6 +383,19 @@ function apart<T>(items: readonly T[], artistOf: (item: T) => string): T[] {
   return out;
 }
 
+/**
+ * Orders a batch as an arc: it warms up on what is familiar, peaks on what is newest to the
+ * listener, and cools down on familiar ground again. There is no tempo or energy data, so
+ * familiarity (group, then popularity) stands in for it.
+ */
+function arc(songs: readonly Recommendation[]): Recommendation[] {
+  const familiar = (song: Recommendation) => GROUPS.length - GROUPS.indexOf(song.group) + (song.track.popularity ?? 0.5) / 2;
+  const sorted = [...songs].sort((a, b) => familiar(b) - familiar(a));
+  const opening = sorted.filter((_, i) => i % 2 === 0);
+  const closing = sorted.filter((_, i) => i % 2 === 1).reverse();
+  return [...opening, ...closing];
+}
+
 /** Where each listener's learned artist spellings are kept, and how many. */
 const ALIAS_SESSION = "artist-aliases";
 const MAX_ALIAS_GROUPS = 300;
@@ -630,7 +645,8 @@ export class RecommendationEngine {
         picked++;
       }
     }
-    const songs = apart(interleave(picks), (song) => keyOf(song.track.artist));
+    const ordered = options.arc ? arc(interleave(picks)) : interleave(picks);
+    const songs = apart(ordered, (song) => keyOf(song.track.artist));
 
     // Calibration songs get no group: disliking one is not a complaint about new artists.
     await this.#store.saveSongs(

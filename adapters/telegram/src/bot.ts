@@ -602,6 +602,7 @@ export function createBot({
                       ? BATTLE_SONGS
                       : SONGS_PER_REQUEST,
               ...(exploring ? { calibration: true } : {}),
+              ...(kind === "batch" ? { arc: true } : {}),
               ...(mood !== "" ? { mood } : {}),
               ...only,
             });

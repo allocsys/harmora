@@ -1054,3 +1054,15 @@ test("when little is left, shown songs fill the batch instead of leaving it shor
 
   await assert.rejects(off.engine.recommend(profile.userId, { count: 4, seenDays: -1 }), RangeError);
 });
+
+test("an arc opens and closes on familiar songs and peaks on the newest", async () => {
+  const { engine } = setup(fake);
+  const { userId } = await engine.createProfile(input);
+  const plain = await engine.recommend(userId, { count: 8, seenDays: 0 });
+  const { songs } = await engine.recommend(userId, { count: 8, seenDays: 0, arc: true });
+  assert.deepEqual(songs.map((s) => s.songId).sort(), plain.songs.map((s) => s.songId).sort(), "same songs, new order");
+  assert.equal(songs[0]!.group, "favorite");
+  assert.equal(songs.at(-1)!.group, "favorite");
+  const middle = songs.slice(2, -2);
+  assert.ok(middle.some((s) => s.group === "wildcard"), songs.map((s) => s.group).join());
+});
