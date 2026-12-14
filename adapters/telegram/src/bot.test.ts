@@ -1724,6 +1724,22 @@ test("an occasion deck opens from the mood menu, even for a new listener", async
   assert.ok(sent.some((s) => s.method !== "answerCallbackQuery"));
 });
 
+test("a plain-text mood request deals a mood batch, while an artist name is still saved as a favorite", async () => {
+  const { sent, say, profile } = setup();
+  await say("Coldplay");
+  assert.deepEqual((await profile())?.favoriteArtists, ["Coldplay"]);
+  sent.length = 0;
+  await say("something sad");
+  assert.ok(sent.some((s) => s.method !== "answerCallbackQuery"));
+  assert.deepEqual((await profile())?.favoriteArtists, ["Coldplay"]);
+  sent.length = 0;
+  await say("یه آهنگ آرام میخوام", "fa");
+  assert.ok(sent.some((s) => s.method !== "answerCallbackQuery"));
+  assert.deepEqual((await profile())?.favoriteArtists, ["Coldplay"]);
+  await say("Sad Cafe");
+  assert.deepEqual((await profile())?.favoriteArtists, ["Coldplay", "Sad Cafe"]);
+});
+
 test("friends pair only after the invited one agrees, then blend, and deleting removes them", async () => {
   const sent: { method: string; params: Record<string, any> }[] = [];
   const registry = new ProviderRegistry();
