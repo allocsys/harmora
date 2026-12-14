@@ -1101,3 +1101,35 @@ test("the month summary counts the last 30 days and leaves guilty pleasures out"
   assert.deepEqual(summary.styles, ["pop"]);
   assert.equal(summary.songs[0]!.title, "b");
 });
+
+test("new releases come from favorite and liked artists, within the dates, never from avoided ones", async () => {
+  const day = 86_400_000;
+  const now = Date.parse("2026-12-14T12:00:00Z");
+  const release = (artist: string, title: string, releasedOn: string) => ({ artist, title, releasedOn, kind: "single" as const, externalIds: {} });
+  const asked: string[] = [];
+  const source: Provider = {
+    id: "rel",
+    artistReleases: async (artist) => {
+      asked.push(artist);
+      if (artist === "Broken") throw new Error("down");
+      return [
+        release(artist, `${artist} soon`, "2026-12-20"),
+        release(artist, `${artist} new`, "2026-12-12"),
+        release(artist, `${artist} edge`, "2026-12-07"),
+        release(artist, `${artist} old`, "2026-12-06"),
+      ];
+    },
+  };
+  const registry = new ProviderRegistry();
+  registry.register(source);
+  const store = new InMemoryUserStore();
+  const engine = new RecommendationEngine({ registry, store, now: () => now });
+  const { userId } = await engine.createProfile({ favoriteArtists: ["Fav", "Broken", "Blocked"], avoidArtists: ["blocked"] });
+  await store.saveRating(userId, { songId: "x", track: t("Liked", "x"), value: 5, ratedAt: now - day });
+  await store.saveRating(userId, { songId: "y", track: t("Blocked", "y"), value: 5, ratedAt: now - day });
+
+  const { releases, failed } = await engine.newReleases(userId, now - 7 * day);
+  assert.deepEqual(asked.sort(), ["Broken", "Fav", "Liked"]);
+  assert.deepEqual(releases.map((r) => r.title), ["Fav new", "Liked new", "Fav edge", "Liked edge"]);
+  assert.equal(failed, 1);
+});

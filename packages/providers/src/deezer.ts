@@ -1,5 +1,5 @@
 import { normalizeText } from "@harmora/core";
-import type { Artist, Provider, Track, TrackRef } from "@harmora/core";
+import type { Artist, Provider, Release, ReleaseKind, Track, TrackRef } from "@harmora/core";
 import { QuotaBusyError, createDeezerQuota } from "./quota.ts";
 import type { Quota } from "./quota.ts";
 
@@ -86,6 +86,33 @@ function toTracks(body: unknown, tags: readonly string[] = []): Track[] {
         ...(previewUrl ? { previewUrl } : {}),
         ...(typeof raw.explicit_lyrics === "boolean" ? { explicit: raw.explicit_lyrics } : {}),
         ...(popularity !== undefined ? { popularity } : {}),
+        externalIds: ids(raw.id),
+      },
+    ];
+  });
+}
+
+const RELEASE_KINDS: Record<string, ReleaseKind> = { album: "album", single: "single", ep: "ep" };
+
+/** Deezer lists compilations too, and dates such as 0000-00-00 for releases it can't date; both are left out. */
+function toReleases(body: unknown, artist: string): Release[] {
+  return items(body).flatMap((raw) => {
+    const title = str(raw.title);
+    const releasedOn = str(raw.release_date);
+    if (title === undefined || releasedOn === undefined || !/^\d{4}-\d{2}-\d{2}$/.test(releasedOn)) return [];
+    if (Number.isNaN(Date.parse(releasedOn))) return [];
+    const type = str(raw.record_type);
+    if (type === "compile") return [];
+    const kind = type === undefined ? undefined : RELEASE_KINDS[type];
+    const artworkUrl = str(raw.cover_big);
+    return [
+      {
+        artist,
+        title,
+        releasedOn,
+        ...(kind ? { kind } : {}),
+        ...(artworkUrl ? { artworkUrl } : {}),
+        ...(typeof raw.explicit_lyrics === "boolean" ? { explicit: raw.explicit_lyrics } : {}),
         externalIds: ids(raw.id),
       },
     ];
@@ -221,6 +248,14 @@ export function createDeezerProvider(options: DeezerOptions = {}): Provider {
       // The list also has songs led by other artists that this one only features on.
       const top = items(await call(`/artist/${id}/top`, { limit: max }));
       return toTracks({ data: top.filter((t) => !isRecord(t.artist) || t.artist.id === undefined || t.artist.id === id) });
+    },
+
+    async artistReleases(artist: string, limit: number) {
+      const max = checkLimit(limit);
+      const id = await artistId(artist);
+      if (id === undefined) return [];
+      const found = toReleases(await call(`/artist/${id}/albums`, { limit: MAX_LIMIT }), artist);
+      return found.sort((a, b) => b.releasedOn.localeCompare(a.releasedOn)).slice(0, max);
     },
 
     async tracksByTag(tag: string, limit: number) {

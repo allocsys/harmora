@@ -1,4 +1,4 @@
-export type { Artist, ArtistInfo, RatingValue, RecommendationGroup, Track, TrackRef, UserId } from "./types.ts";
+export type { Artist, ArtistInfo, RatingValue, RecommendationGroup, Release, ReleaseKind, Track, TrackRef, UserId } from "./types.ts";
 export type {
   ArtistInfoResult,
   Candidate,
@@ -40,7 +40,7 @@ export type {
   UserStore,
   RatingFilter,
 } from "./user.ts";
-export type { Collections, Compatibility, GuessStats, Occasion, UserList, InferredItem, InferredTaste, LikedSong, MonthlySummary, ProxyFeedbackState, ProxyLow, TasteBreadth } from "./engine.ts";
+export type { Collections, Compatibility, GuessStats, Occasion, UserList, InferredItem, InferredTaste, LikedSong, MonthlySummary, NewReleases, ProxyFeedbackState, ProxyLow, TasteBreadth } from "./engine.ts";
 export { withCache, withStoredArtistInfo } from "./cache.ts";
 export type { ArtistInfoStore, CacheOptions } from "./cache.ts";
 export { activeAnswers } from "./feedback.ts";
