@@ -265,7 +265,9 @@ export class PostgresUserStore implements UserStore {
       [userId, platform],
     );
     return row?.account_id as string | undefined;
-  }text: string, values: unknown[]): Promise<Row[]> {
+  }
+
+  async #rows(text: string, values: unknown[]): Promise<Row[]> {
     return (await this.#db.query(text, values)).rows as Row[];
   }
 
