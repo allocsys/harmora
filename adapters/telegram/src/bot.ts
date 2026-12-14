@@ -49,6 +49,8 @@ const MAX_ARTISTS = 50;
 /** The same cap the menu uses for liked songs. */
 const MAX_SONGS = 100;
 const MAX_NAME_LENGTH = 100;
+/** A pasted line for /translate: a few verses, not a whole song. */
+const MAX_LINE_LENGTH = 500;
 const INLINE_RESULTS = 10;
 /** Inline searches per person and minute. */
 const MAX_INLINE_SEARCHES = 20;
@@ -1107,6 +1109,13 @@ export function createBot({
     } else if (command === "artist") {
       if (argument === "") return void (await send(chatId, t.artistUsage));
       await suggest(chatId, user, release, "", undefined, "batch", { artist: argument.slice(0, MAX_NAME_LENGTH) });
+    } else if (command === "translate") {
+      if (argument === "") return void (await send(chatId, t.translateUsage));
+      if (!allowLookup(user.id)) return void (await send(chatId, t.tooFast));
+      const line = argument.slice(0, MAX_LINE_LENGTH);
+      // Latin text can't be romanized, so without a translator there is nothing to give back.
+      if (translate === undefined && !hasPersianScript(line)) return void (await send(chatId, t.translateFailed));
+      await sendAids(chatId, line, lang);
     } else if (command === "avoid") {
       await avoid(chatId, user, argument);
     } else if (command === "country") {
