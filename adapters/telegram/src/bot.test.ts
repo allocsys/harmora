@@ -1714,3 +1714,12 @@ test("a listener makes a list from a card, sees it in the menu and empties it", 
   await press(`m:udy:${lists[0]!.id}`);
   assert.deepEqual(await store.getSession(userId, "user-lists"), []);
 });
+
+test("an occasion deck opens from the mood menu, even for a new listener", async () => {
+  const { sent, press } = setup();
+  await press("m:oc");
+  assert.equal(sent.at(-1)!.params.reply_markup.inline_keyboard[0][0].callback_data, "oc:yalda");
+  sent.length = 0;
+  await press("oc:yalda");
+  assert.ok(sent.some((s) => s.method !== "answerCallbackQuery"));
+});

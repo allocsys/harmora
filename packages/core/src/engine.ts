@@ -64,6 +64,18 @@ const MOOD_TAGS: Readonly<Record<string, readonly string[]>> = {
   focus: ["instrumental", "study"],
 };
 
+/**
+ * Calendar decks: the playlist searches that stand for each occasion, Persian first. A source
+ * returns its best playlist per search, so several searches are what give a deck variety.
+ */
+export const OCCASIONS = {
+  yalda: ["شب یلدا", "yalda", "persian winter"],
+  nowruz: ["نوروز", "nowruz", "آهنگ عید"],
+  ramadan: ["رمضان", "ramadan", "ربنا"],
+  rain: ["باران", "tehran rain", "rainy day"],
+} as const;
+export type Occasion = keyof typeof OCCASIONS;
+
 /** Why a song was picked, as data. Adapters turn this into words. */
 export type RecommendationReason =
   | { readonly kind: "similar-track"; readonly seed: TrackRef }
@@ -71,6 +83,7 @@ export type RecommendationReason =
   | { readonly kind: "favorite-artist"; readonly artist: string }
   | { readonly kind: "tag"; readonly tag: string }
   | { readonly kind: "mood"; readonly mood: string }
+  | { readonly kind: "occasion"; readonly occasion: Occasion }
   | { readonly kind: "country-chart"; readonly country: string }
   | { readonly kind: "artist-catalog"; readonly artist: string };
 
@@ -90,6 +103,8 @@ export interface RecommendOptions {
   readonly mood?: string;
   /** Deals only songs found for `mood`, not the listener's usual mix. */
   readonly moodOnly?: boolean;
+  /** A calendar deck: only songs found for this occasion. */
+  readonly occasion?: Occasion;
   /**
    * Deals only songs from this country's chart, whatever the listener's own regions and
    * languages: they asked to look around there.
@@ -522,7 +537,7 @@ export class RecommendationEngine {
     );
     await this.#rememberAliases(userId, remembered, learned);
     const taste = buildTaste(profile, ratings, keyOf);
-    const { pool, proxySupport, failures: collectFailures } = await this.#collect(profile, ratings, taste, options.mood, calibration, options.like, options.chart, options.artist);
+    const { pool, proxySupport, failures: collectFailures } = await this.#collect(profile, ratings, taste, options.mood, calibration, options.like, options.chart, options.artist, options.occasion);
     const failures = [...aliasFailures, ...collectFailures];
 
     const avoided = new Set(profile.avoidArtists.map(keyOf));
@@ -608,6 +623,21 @@ export class RecommendationEngine {
       // No group: disliking one of these is not a complaint about new artists.
       await this.#store.saveSongs(userId, songs.map(({ songId, track }) => ({ songId, track: withoutPreview(track) })));
       return { songs, failures };
+    }
+    if (options.occasion !== undefined) {
+      // The occasion decides what is on the deck; taste only orders it.
+      const perArtist = new Map<string, number>();
+      const songs = scored
+        .filter((song) => {
+          const artist = keyOf(song.track.artist);
+          perArtist.set(artist, (perArtist.get(artist) ?? 0) + 1);
+          return perArtist.get(artist)! <= MAX_PER_ARTIST;
+        })
+        .sort((a, b) => Number(repeats.has(a.songId)) - Number(repeats.has(b.songId)) || b.score - a.score)
+        .slice(0, count);
+      // No group: disliking one of these is not a complaint about new artists.
+      await this.#store.saveSongs(userId, songs.map(({ songId, track }) => ({ songId, track: withoutPreview(track) })));
+      return { songs: apart(songs, (song) => keyOf(song.track.artist)), failures };
     }
     if (options.albums) {
       // Best song first, so it stands for its album and the next ones become its mates.
@@ -1239,6 +1269,7 @@ export class RecommendationEngine {
     like?: TrackRef,
     chart?: string,
     artist?: string,
+    occasion?: Occasion,
   ): Promise<{ pool: Map<string, Pooled>; proxySupport: Map<string, number>; failures: ProviderFailure[] }> {
     const registry = this.#registry;
     const pool = new Map<string, Pooled>();
@@ -1289,6 +1320,18 @@ export class RecommendationEngine {
 
     if (artist !== undefined) {
       add("favorite-artist", { kind: "artist-catalog", artist }, await registry.queryTracks("artistTopTracks", artist, DEEP_DIVE_DEPTH));
+      return { pool, proxySupport: new Map<string, number>(), failures };
+    }
+
+    if (occasion !== undefined) {
+      await Promise.all(
+        OCCASIONS[occasion].map(async (query) => {
+          const result = await registry.queryTracks("tracksByTag", query, PER_SOURCE_LIMIT);
+          // The search words are not a style: rating one of these must not teach "yalda" as a taste.
+          const candidates = result.candidates.map((c) => ({ ...c, track: { ...c.track, tags: [] } }));
+          add("tag", { kind: "occasion", occasion }, { ...result, candidates });
+        }),
+      );
       return { pool, proxySupport: new Map<string, number>(), failures };
     }
 

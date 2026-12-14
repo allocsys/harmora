@@ -14,7 +14,7 @@ export { plainArtistKey, resolveArtistKeys } from "./aliases.ts";
 export type { AliasOptions, AliasResolution, ArtistKey } from "./aliases.ts";
 export { isVersion, normalizeText, trackKey, workTitle } from "./normalize.ts";
 export { ProviderRegistry } from "./provider.ts";
-export { RecommendationEngine, UnknownSongError, UnknownUserError, songId } from "./engine.ts";
+export { OCCASIONS, RecommendationEngine, UnknownSongError, UnknownUserError, songId } from "./engine.ts";
 export type {
   EngineOptions,
   Recommendation,
@@ -38,7 +38,7 @@ export type {
   UserStore,
   RatingFilter,
 } from "./user.ts";
-export type { Collections, GuessStats, UserList, InferredItem, InferredTaste, LikedSong, ProxyFeedbackState, ProxyLow, TasteBreadth } from "./engine.ts";
+export type { Collections, GuessStats, Occasion, UserList, InferredItem, InferredTaste, LikedSong, ProxyFeedbackState, ProxyLow, TasteBreadth } from "./engine.ts";
 export { withCache, withStoredArtistInfo } from "./cache.ts";
 export type { ArtistInfoStore, CacheOptions } from "./cache.ts";
 export { activeAnswers } from "./feedback.ts";
