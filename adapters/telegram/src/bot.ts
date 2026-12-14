@@ -8,6 +8,7 @@ import { asQuiz, createQuiz, guess, nextRound, quizView, scoreOf } from "./quiz.
 import type { Quiz } from "./quiz.ts";
 import { createFriends } from "./friends.ts";
 import { createMenu, menuButton } from "./menu.ts";
+import { ALERT_LANG_SESSION } from "./alerts.ts";
 import { loadCovers, renderWrapped } from "./wrapped.ts";
 import { listenBrainzArtists, seedFromAudio, seedFromLink } from "./seed.ts";
 import type { SeedTrack } from "./seed.ts";
@@ -531,9 +532,16 @@ export function createBot({
     return profile;
   }
 
+  /** Turns new-release alerts on or off, keeping the language the messages will be sent in. */
+  async function setReleaseAlerts(userId: string, on: boolean, lang: Lang): Promise<void> {
+    await engine.setReleaseAlerts(userId, on);
+    if (on) await store.saveSession(userId, ALERT_LANG_SESSION, lang);
+    else await store.deleteSession(userId, ALERT_LANG_SESSION);
+  }
+
   /** With `cardId`, the new batch takes over that card instead of arriving as a new message. */
   const friends = createFriends({ api, engine, store, send, langOf, log });
-  const menu = createMenu({ engine, send, edit, ensureProfile, langOf, avoid, importUser, beforeDelete: friends.forget, wrapped: sendWrapped });
+  const menu = createMenu({ engine, send, edit, ensureProfile, langOf, avoid, importUser, beforeDelete: friends.forget, wrapped: sendWrapped, setReleaseAlerts });
 
   /**
    * `release` lets this person's next updates run while the search goes on, so

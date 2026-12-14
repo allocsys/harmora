@@ -97,6 +97,9 @@ const en = {
   badAge: "Please send a number between 10 and 100.",
   clearAge: "Clear my age",
   learned: "🧠 What I learned",
+  alerts: "🔔 New release alerts",
+  alertsOn: "✅ New release alerts",
+  alertsNote: "I'll message you when your favorite artists put out something new. Tap the button again to stop.",
   collections: "📚 Collections",
   collectionsHome: "Your songs, sorted from your ratings.",
   colNew: "🌱 New artists I loved",
@@ -201,6 +204,9 @@ const fa: typeof en = {
   badAge: "لطفاً عددی بین ۱۰ و ۱۰۰ بفرست.",
   clearAge: "پاک کردن سن",
   learned: "🧠 چی یاد گرفتم",
+  alerts: "🔔 خبر آهنگ‌های تازه",
+  alertsOn: "✅ خبر آهنگ‌های تازه",
+  alertsNote: "وقتی خواننده‌های محبوبت چیز تازه‌ای منتشر کنند، برایت پیام می‌فرستم. برای قطع، دوباره روی دکمه بزن.",
   collections: "📚 مجموعه‌ها",
   collectionsHome: "آهنگ‌هایت، دسته‌بندی‌شده از روی امتیازهایت.",
   colNew: "🌱 خواننده‌های تازه‌ای که دوست داشتم",
@@ -269,12 +275,14 @@ export interface MenuOptions {
   readonly importUser: (chatId: number, user: TelegramUser, text: string) => Promise<void>;
   /** Sends the picture of the listener's last 30 days. */
   readonly wrapped: (chatId: number, user: TelegramUser) => Promise<void>;
+  /** Turns new-release alerts on or off; the language is kept for the messages sent later. */
+  readonly setReleaseAlerts: (userId: string, on: boolean, lang: Lang) => Promise<void>;
 }
 
 /** In the order of the `moods` labels. */
 const MOODS = ["happy", "sad", "calm", "energetic", "romantic", "focus"];
 
-export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, importUser, beforeDelete, wrapped }: MenuOptions) {
+export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, importUser, beforeDelete, wrapped, setReleaseAlerts }: MenuOptions) {
   // What the next typed message is meant to add. In memory only.
   const awaiting = new Map<number, "artist" | "song" | "age" | "avoid" | "import" | "list">();
   /** The song to put on the list whose name is awaited, by person. */
@@ -358,13 +366,14 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
     };
   }
 
-  function settings(lang: Lang): Screen {
+  function settings(lang: Lang, alertsOn: boolean): Screen {
     const t = TEXT[lang];
     return {
-      text: t.settingsHome,
+      text: alertsOn ? `${t.settingsHome}\n\n${t.alertsNote}` : t.settingsHome,
       buttons: [
         [{ text: t.steer, callback_data: "m:t" }, { text: t.regions, callback_data: "m:r" }],
         [{ text: t.learned, callback_data: "m:i" }],
+        [{ text: alertsOn ? t.alertsOn : t.alerts, callback_data: "m:ra" }],
         [{ text: t.help, callback_data: "m:h" }],
         [{ text: t.erase, callback_data: "m:del" }],
         [back(lang)],
@@ -864,7 +873,12 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
       case "m":
         return music(lang);
       case "o":
-        return settings(lang);
+        return settings(lang, await engine.releaseAlertsOn(profile.userId));
+      case "ra": {
+        const on = !(await engine.releaseAlertsOn(profile.userId));
+        await setReleaseAlerts(profile.userId, on, lang);
+        return settings(lang, on);
+      }
       case "h":
         return { text: TEXTS[lang].help, buttons: [[back(lang, "m:o")]] };
       case "del":
