@@ -108,6 +108,35 @@ test(`${kind}: keeps the newest unrated songs and every rated one`, async () => 
   assert.equal(gone, 1);
 });
 
+test(`${kind}: release alerts are opt-in, queue the longest unchecked first and go with the user`, async () => {
+  const store = await create();
+  for (const id of ["u1", "u2", "u3"]) await store.createUser(profile(id));
+  assert.equal(await store.getReleaseAlerts("u1"), undefined);
+  await store.updateReleaseAlerts("u1", { checkedAt: 5 });
+  assert.equal(await store.getReleaseAlerts("u1"), undefined);
+  await assert.rejects(() => store.startReleaseAlerts("nobody", 1), /Unknown user/);
+
+  await store.startReleaseAlerts("u1", 1_800_000_000_000);
+  await store.startReleaseAlerts("u2", 2);
+  await store.updateReleaseAlerts("u1", { checkedAt: 1_800_000_000_100, announced: ["a|b"] });
+  await store.startReleaseAlerts("u1", 9);
+  await store.updateReleaseAlerts("u1", { checkedAt: 1_800_000_000_200 });
+  assert.deepEqual(await store.getReleaseAlerts("u1"), {
+    since: 1_800_000_000_000,
+    checkedAt: 1_800_000_000_200,
+    announced: ["a|b"],
+  });
+  assert.deepEqual(await store.listDueReleaseAlerts(1_900_000_000_000, 10), ["u2", "u1"]);
+  assert.deepEqual(await store.listDueReleaseAlerts(1_900_000_000_000, 1), ["u2"]);
+  assert.deepEqual(await store.listDueReleaseAlerts(1_000, 10), ["u2"]);
+
+  await store.stopReleaseAlerts("u2");
+  assert.equal(await store.getReleaseAlerts("u2"), undefined);
+  await store.deleteUser("u1");
+  assert.equal(await store.getReleaseAlerts("u1"), undefined);
+  assert.deepEqual(await store.listDueReleaseAlerts(1_900_000_000_000, 10), []);
+});
+
 test(`${kind}: deleteUser removes everything about that user only`, async () => {
   const store = await create();
   for (const id of ["u1", "u2"]) {

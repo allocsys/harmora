@@ -1,4 +1,4 @@
-import type { ArtistInfo, ArtistInfoStore, RatingFilter, RecommendationGroup, StoredRating, StoredSong, UserId, UserProfile, UserStore } from "@harmora/core";
+import type { ArtistInfo, ArtistInfoStore, RatingFilter, RecommendationGroup, ReleaseAlerts, StoredRating, StoredSong, UserId, UserProfile, UserStore } from "@harmora/core";
 
 /**
  * The part of a Postgres client this store needs. A `pg` Pool or Client fits
@@ -44,6 +44,13 @@ const SCHEMA = [
      account_id text NOT NULL,
      user_id text NOT NULL REFERENCES harmora_users ON DELETE CASCADE,
      PRIMARY KEY (platform, account_id)
+   )`,
+  // A row only for listeners who asked for new-release alerts.
+  `CREATE TABLE IF NOT EXISTS harmora_release_alerts (
+     user_id text PRIMARY KEY REFERENCES harmora_users ON DELETE CASCADE,
+     since bigint NOT NULL,
+     checked_at bigint NOT NULL DEFAULT 0,
+     announced jsonb NOT NULL DEFAULT '[]'
    )`,
   // Added later, so existing databases get them too.
   `ALTER TABLE harmora_songs ADD COLUMN IF NOT EXISTS kind text`,
@@ -193,8 +200,42 @@ export class PostgresUserStore implements UserStore {
     await this.#db.query(`DELETE FROM harmora_sessions WHERE user_id = $1 AND key = $2`, [userId, key]);
   }
 
+  async startReleaseAlerts(userId: UserId, since: number): Promise<void> {
+    await this.#forUser(
+      userId,
+      `INSERT INTO harmora_release_alerts (user_id, since) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+      [userId, since],
+    );
+  }
+
+  async stopReleaseAlerts(userId: UserId): Promise<void> {
+    await this.#db.query(`DELETE FROM harmora_release_alerts WHERE user_id = $1`, [userId]);
+  }
+
+  async getReleaseAlerts(userId: UserId): Promise<ReleaseAlerts | undefined> {
+    const [row] = await this.#rows(`SELECT since, checked_at, announced FROM harmora_release_alerts WHERE user_id = $1`, [userId]);
+    return row && { since: Number(row.since), checkedAt: Number(row.checked_at), announced: row.announced as string[] };
+  }
+
+  async updateReleaseAlerts(userId: UserId, changes: { readonly checkedAt?: number; readonly announced?: readonly string[] }): Promise<void> {
+    await this.#db.query(
+      `UPDATE harmora_release_alerts
+       SET checked_at = COALESCE($2::bigint, checked_at), announced = COALESCE($3::jsonb, announced)
+       WHERE user_id = $1`,
+      [userId, changes.checkedAt ?? null, changes.announced ? JSON.stringify(changes.announced) : null],
+    );
+  }
+
+  async listDueReleaseAlerts(checkedBefore: number, limit: number): Promise<readonly UserId[]> {
+    const rows = await this.#rows(
+      `SELECT user_id FROM harmora_release_alerts WHERE checked_at < $1 ORDER BY checked_at, user_id LIMIT $2`,
+      [checkedBefore, limit],
+    );
+    return rows.map((row) => row.user_id as string);
+  }
+
   async deleteUser(userId: UserId): Promise<void> {
-    // Songs, ratings, sessions and accounts go with it through ON DELETE CASCADE.
+    // Songs, ratings, sessions, accounts and alerts go with it through ON DELETE CASCADE.
     await this.#db.query(`DELETE FROM harmora_users WHERE user_id = $1`, [userId]);
   }
 

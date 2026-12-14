@@ -59,6 +59,15 @@ const DAY_MS = 86_400_000;
 const MAX_REMEMBERED_UNTAGGED = 500;
 /** Artists checked for new releases, favorites first, and how many are asked about at once. */
 const MAX_RELEASE_ARTISTS = 20;
+/** How often each listener with alerts on is looked at. */
+const RELEASE_CHECK_MS = 24 * 60 * 60 * 1000;
+/** A source may list a release late, so this much of the past is looked at again. */
+const RELEASE_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000;
+/** Announced releases remembered: more than one lookback can find. */
+const MAX_ANNOUNCED = 400;
+
+/** What makes two listings of a release the same one. */
+const releaseKey = (release: Release) => `${normalizeText(release.artist)}|${normalizeText(release.title)}`;
 const RELEASE_LOOKUPS_AT_ONCE = 4;
 const RELEASES_PER_ARTIST = 10;
 
@@ -1226,12 +1235,50 @@ export class RecommendationEngine {
         if (result.items.length === 0 && result.failures.length > 0) failed++;
         for (const release of result.items) {
           if (release.releasedOn < from || release.releasedOn > until) continue;
-          const key = `${normalizeText(release.artist)}|${normalizeText(release.title)}`;
+          if (profile.hideExplicit && release.explicit) continue;
+          const key = releaseKey(release);
           if (!found.has(key)) found.set(key, release);
         }
       }
     }
     return { releases: [...found.values()].sort((a, b) => b.releasedOn.localeCompare(a.releasedOn)), failed };
+  }
+
+  async setReleaseAlerts(userId: UserId, on: boolean): Promise<void> {
+    await this.#profile(userId);
+    if (on) await this.#store.startReleaseAlerts(userId, this.#now());
+    else await this.#store.stopReleaseAlerts(userId);
+  }
+
+  async releaseAlertsOn(userId: UserId): Promise<boolean> {
+    return (await this.#store.getReleaseAlerts(userId)) !== undefined;
+  }
+
+  /** Listeners with alerts on who have not been looked at for a day, longest waiting first. */
+  async dueReleaseAlerts(limit: number): Promise<readonly UserId[]> {
+    return this.#store.listDueReleaseAlerts(this.#now() - RELEASE_CHECK_MS, limit);
+  }
+
+  /**
+   * Releases this listener has not been told about, newest first; none when alerts are off. Pass
+   * the ones that reached them to `markAnnounced`, or they come back with the next check.
+   */
+  async checkReleaseAlerts(userId: UserId): Promise<readonly Release[]> {
+    const alerts = await this.#store.getReleaseAlerts(userId);
+    if (!alerts) return [];
+    const now = this.#now();
+    // Noted first, so a lookup that keeps failing can't hold up everyone behind it.
+    await this.#store.updateReleaseAlerts(userId, { checkedAt: now });
+    const { releases } = await this.newReleases(userId, Math.max(alerts.since, now - RELEASE_LOOKBACK_MS));
+    const announced = new Set(alerts.announced);
+    return releases.filter((release) => !announced.has(releaseKey(release)));
+  }
+
+  async markAnnounced(userId: UserId, releases: readonly Release[]): Promise<void> {
+    const alerts = await this.#store.getReleaseAlerts(userId);
+    if (!alerts || releases.length === 0) return;
+    const announced = [...new Set([...alerts.announced, ...releases.map(releaseKey)])].slice(-MAX_ANNOUNCED);
+    await this.#store.updateReleaseAlerts(userId, { announced });
   }
 
   async tasteBreadth(userId: UserId): Promise<TasteBreadth | undefined> {

@@ -34,6 +34,7 @@ export type {
   ProxyTrait,
   SongProblem,
   ProxyFeedback,
+  ReleaseAlerts,
   StoredRating,
   StoredSong,
   UserProfile,

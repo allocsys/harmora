@@ -1102,6 +1102,45 @@ test("the month summary counts the last 30 days and leaves guilty pleasures out"
   assert.equal(summary.songs[0]!.title, "b");
 });
 
+test("release alerts announce each release once, from the day they were turned on", async () => {
+  const day = 86_400_000;
+  let now = Date.parse("2026-12-14T12:00:00Z");
+  const out = [
+    { artist: "Fav", title: "Before", releasedOn: "2026-12-13", externalIds: {} },
+    { artist: "Fav", title: "Today", releasedOn: "2026-12-14", externalIds: {} },
+    { artist: "Fav", title: "Rude", releasedOn: "2026-12-14", explicit: true, externalIds: {} },
+    { artist: "Fav", title: "Later", releasedOn: "2026-12-16", externalIds: {} },
+  ];
+  const registry = new ProviderRegistry();
+  registry.register({ id: "rel", artistReleases: async () => out });
+  const store = new InMemoryUserStore();
+  const engine = new RecommendationEngine({ registry, store, now: () => now });
+  const { userId } = await engine.createProfile({ favoriteArtists: ["Fav"], hideExplicit: true });
+  const titles = async () => (await engine.checkReleaseAlerts(userId)).map((r) => r.title);
+
+  assert.deepEqual(await titles(), []);
+  assert.deepEqual(await engine.dueReleaseAlerts(5), []);
+  await engine.setReleaseAlerts(userId, true);
+  assert.equal(await engine.releaseAlertsOn(userId), true);
+  assert.deepEqual(await engine.dueReleaseAlerts(5), [userId]);
+
+  assert.deepEqual(await titles(), ["Today"]);
+  assert.deepEqual(await engine.dueReleaseAlerts(5), []);
+  // Not marked as announced yet, so it is offered again.
+  assert.deepEqual(await titles(), ["Today"]);
+  await engine.markAnnounced(userId, [out[1]!]);
+  assert.deepEqual(await titles(), []);
+
+  now += 2 * day + 1;
+  assert.deepEqual(await engine.dueReleaseAlerts(5), [userId]);
+  assert.deepEqual(await titles(), ["Later"]);
+
+  await engine.setReleaseAlerts(userId, false);
+  await engine.markAnnounced(userId, [out[3]!]);
+  assert.equal(await engine.releaseAlertsOn(userId), false);
+  assert.deepEqual(await titles(), []);
+});
+
 test("new releases come from favorite and liked artists, within the dates, never from avoided ones", async () => {
   const day = 86_400_000;
   const now = Date.parse("2026-12-14T12:00:00Z");
