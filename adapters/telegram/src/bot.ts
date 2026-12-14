@@ -15,6 +15,7 @@ import type { SeedTrack } from "./seed.ts";
 import { inlineResult } from "./inline.ts";
 import { TEXT, askAbout, describeReason } from "./text.ts";
 import type { Lang } from "./text.ts";
+import { pieces } from "./translate.ts";
 import type { Translate } from "./translate.ts";
 
 const PLATFORM = "telegram";
