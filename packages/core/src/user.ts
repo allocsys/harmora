@@ -106,6 +106,16 @@ export interface RatingFilter {
   readonly after?: number;
 }
 
+/** Kept only for listeners who asked to hear about new releases. */
+export interface ReleaseAlerts {
+  /** When they asked, in ms. Nothing released before that day is announced. */
+  readonly since: number;
+  /** When releases were last looked up for them, in ms; 0 before the first look. */
+  readonly checkedAt: number;
+  /** Keys of releases already announced, oldest first. */
+  readonly announced: readonly string[];
+}
+
 /**
  * Persistence port. Implementations live outside core (see @harmora/storage).
  * All user data must be removable through `deleteUser`.
@@ -128,6 +138,14 @@ export interface UserStore {
   saveSession(userId: UserId, key: string, value: unknown): Promise<void>;
   getSession(userId: UserId, key: string): Promise<unknown>;
   deleteSession(userId: UserId, key: string): Promise<void>;
+  /** Turns release alerts on. Does nothing if they already are. */
+  startReleaseAlerts(userId: UserId, since: number): Promise<void>;
+  stopReleaseAlerts(userId: UserId): Promise<void>;
+  getReleaseAlerts(userId: UserId): Promise<ReleaseAlerts | undefined>;
+  /** Changes nothing when alerts are off, so a late write can't turn them back on. */
+  updateReleaseAlerts(userId: UserId, changes: { readonly checkedAt?: number; readonly announced?: readonly string[] }): Promise<void>;
+  /** Listeners with alerts on, last checked before `checkedBefore`, longest unchecked first. */
+  listDueReleaseAlerts(checkedBefore: number, limit: number): Promise<readonly UserId[]>;
   /** Links a platform account (e.g. "telegram", "12345") to a user. */
   linkAccount(userId: UserId, platform: string, accountId: string): Promise<void>;
   findUserByAccount(platform: string, accountId: string): Promise<UserId | undefined>;
