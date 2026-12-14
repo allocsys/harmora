@@ -42,7 +42,7 @@ export type {
   UserStore,
   RatingFilter,
 } from "./user.ts";
-export type { Collections, Compatibility, GuessStats, Occasion, UserList, InferredItem, InferredTaste, LikedSong, MonthlySummary, NewReleases, SongVersion, SongVersions, ProxyFeedbackState, ProxyLow, TasteBreadth } from "./engine.ts";
+export type { Collections, Compatibility, GuessStats, Occasion, UserList, InferredItem, InferredTaste, LikedSong, MonthlySummary, NewReleases, SongLyrics, SongVersion, SongVersions, ProxyFeedbackState, ProxyLow, TasteBreadth } from "./engine.ts";
 export { withCache, withStoredArtistInfo } from "./cache.ts";
 export type { ArtistInfoStore, CacheOptions } from "./cache.ts";
 export { activeAnswers } from "./feedback.ts";
