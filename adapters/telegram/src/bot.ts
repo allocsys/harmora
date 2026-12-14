@@ -237,7 +237,10 @@ function card(deck: Deck) {
   const followRow: Button[][] =
     !deck.blind && !deck.calibrating && !deck.rediscover
       ? [
-          [{ text: t.deepDive, callback_data: `ad:${song.songId}` }],
+          [
+            { text: t.deepDive, callback_data: `ad:${song.songId}` },
+            { text: t.versions, callback_data: `tv:${song.songId}` },
+          ],
           [
             { text: deck.known?.has(song.songId) ? t.knownOn : t.knowIt, callback_data: `al:${song.songId}` },
             { text: t.moreLike, callback_data: `ml:${song.songId}` },
@@ -1352,7 +1355,7 @@ export function createBot({
       return;
     }
 
-    const follow = /^(al|ml|ad):([\w-]+)$/.exec(data);
+    const follow = /^(al|ml|ad|tv):([\w-]+)$/.exec(data);
     if (follow) {
       const owner = await store.findUserByAccount(PLATFORM, String(query.from.id));
       const song = deck?.songs.find((s) => s.songId === follow[2]);
@@ -1362,6 +1365,14 @@ export function createBot({
       if (follow[1] === "ad") {
         await answer();
         return suggest(chatId, query.from, release, "", undefined, "batch", { artist: song.track.artist });
+      }
+      if (follow[1] === "tv") {
+        const lang = langOf(query.from);
+        if (!allowLookup(query.from.id, 4)) return void (await answer(TEXT[lang].tooFast));
+        await answer();
+        // The sources are slow; other taps shouldn't wait for them.
+        release();
+        return sendVersions(chatId, owner, song.songId, lang);
       }
       if (follow[1] === "ml") {
         await answer();
@@ -1428,6 +1439,39 @@ export function createBot({
     if (due) {
       await engine.askedProxyQuestion(userId, { songIds: lows.map((l) => l.songId), ...(trait ? { trait } : {}) });
     }
+  }
+
+  async function sendVersions(chatId: number, userId: string, id: string, lang: Lang): Promise<void> {
+    const t = TEXT[lang];
+    let found;
+    try {
+      found = await engine.versionsOf(userId, id);
+    } catch (error) {
+      if (error instanceof UnknownSongError) return void (await send(chatId, t.expired));
+      throw error;
+    }
+    const { original, versions, failed } = found;
+    if (versions.length === 0) return void (await send(chatId, failed ? t.versionsFailed : t.versionsNone));
+    const line = ({ track, crosses }: (typeof versions)[number]) => {
+      const deezer = track.externalIds.deezer;
+      const url = deezer
+        ? `https://www.deezer.com/track/${encodeURIComponent(deezer)}`
+        : `https://www.youtube.com/results?search_query=${encodeURIComponent(`${track.artist} ${track.title}`)}`;
+      return `• ${crosses ? "🔀 " : ""}<a href="${url}">${escapeHtml(track.artist)}</a> — ${escapeHtml(track.title)}`;
+    };
+    const section = (title: string, confirmed: boolean) => {
+      const lines = versions.filter((v) => v.confirmed === confirmed).map(line);
+      return lines.length === 0 ? "" : `\n\n<b>${title}</b>\n${lines.join("\n")}`;
+    };
+    await api("sendMessage", {
+      chat_id: chatId,
+      text:
+        `${t.versionsTitle} <b>${escapeHtml(original.title)}</b> — ${escapeHtml(original.artist)}` +
+        section(t.versionsCovers, true) +
+        section(t.versionsSameTitle, false),
+      parse_mode: "HTML",
+      link_preview_options: { is_disabled: true },
+    });
   }
 
   async function handle(update: Update, release: () => void): Promise<void> {

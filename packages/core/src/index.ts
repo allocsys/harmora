@@ -1,4 +1,4 @@
-export type { Artist, ArtistInfo, RatingValue, RecommendationGroup, Release, ReleaseKind, Track, TrackRef, UserId } from "./types.ts";
+export type { Artist, ArtistInfo, RatingValue, RecommendationGroup, Release, ReleaseKind, Track, TrackRef, TrackVersion, UserId } from "./types.ts";
 export type {
   ArtistInfoResult,
   Candidate,
@@ -14,7 +14,7 @@ export { parseMoodRequest } from "./mood-request.ts";
 export type { MoodName } from "./mood-request.ts";
 export { plainArtistKey, resolveArtistKeys } from "./aliases.ts";
 export type { AliasOptions, AliasResolution, ArtistKey } from "./aliases.ts";
-export { isVersion, normalizeText, trackKey, workTitle } from "./normalize.ts";
+export { isOtherVersion, isVersion, normalizeText, trackKey, workTitle } from "./normalize.ts";
 export { ProviderRegistry } from "./provider.ts";
 export { OCCASIONS, RecommendationEngine, UnknownSongError, UnknownUserError, songId } from "./engine.ts";
 export type {
@@ -41,7 +41,7 @@ export type {
   UserStore,
   RatingFilter,
 } from "./user.ts";
-export type { Collections, Compatibility, GuessStats, Occasion, UserList, InferredItem, InferredTaste, LikedSong, MonthlySummary, NewReleases, ProxyFeedbackState, ProxyLow, TasteBreadth } from "./engine.ts";
+export type { Collections, Compatibility, GuessStats, Occasion, UserList, InferredItem, InferredTaste, LikedSong, MonthlySummary, NewReleases, SongVersion, SongVersions, ProxyFeedbackState, ProxyLow, TasteBreadth } from "./engine.ts";
 export { withCache, withStoredArtistInfo } from "./cache.ts";
 export type { ArtistInfoStore, CacheOptions } from "./cache.ts";
 export { activeAnswers } from "./feedback.ts";

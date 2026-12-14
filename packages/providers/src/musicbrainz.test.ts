@@ -281,3 +281,25 @@ test("lookups that are still fresh when their turn comes are sent together as be
   assert.equal(info?.name, "Googoosh");
   assert.equal(calls.length, 2);
 });
+
+test("trackVersions follows the song to its work and returns other artists as confirmed", async () => {
+  const recording = (id: string, title: string, artist: string) => ({ id, title, "artist-credit": [{ name: artist }] });
+  const paths: string[] = [];
+  const impl = async (input: string | URL | Request): Promise<Response> => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    paths.push(url.pathname);
+    if (url.pathname.endsWith("/recording/r1")) return Response.json({ relations: [{ work: { id: "w1" } }] });
+    if (url.searchParams.get("work") === "w1") {
+      return Response.json({ recordings: [recording("r1", "Song", "Ebi"), recording("r2", "ترانه", "Dariush")] });
+    }
+    return Response.json({ recordings: [recording("r1", "Song", "Ebi")] });
+  };
+  const provider = createMusicBrainzProvider({
+    userAgent: "Harmora-test/0.0 (test@example.com)",
+    fetch: impl as typeof fetch,
+    minIntervalMs: 0,
+  });
+  const found = await provider.trackVersions?.({ title: "Song", artist: "Ebi" }, 5);
+  assert.deepEqual(found?.map((v) => [v.track.artist, v.confirmed]), [["Dariush", true]]);
+  assert.equal(paths.length, 3);
+});

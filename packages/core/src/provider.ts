@@ -1,5 +1,5 @@
 import { normalizeText, trackKey } from "./normalize.ts";
-import type { Artist, ArtistInfo, Release, Track, TrackRef } from "./types.ts";
+import type { Artist, ArtistInfo, Release, Track, TrackRef, TrackVersion } from "./types.ts";
 
 /**
  * A music data source plugin. Every capability is optional: a provider
@@ -16,6 +16,8 @@ export interface Provider {
   artistInfo?(artist: string): Promise<ArtistInfo | undefined>;
   /** The artist's albums, singles and EPs, newest first. Only releases led by the artist count. */
   artistReleases?(artist: string, limit: number): Promise<readonly Release[]>;
+  /** Recordings of the same song by other artists, best match first. */
+  trackVersions?(track: TrackRef, limit: number): Promise<readonly TrackVersion[]>;
   tagsForTrack?(track: TrackRef): Promise<readonly string[]>;
   tracksByTag?(tag: string, limit: number): Promise<readonly Track[]>;
   /** `country` is an ISO 3166-1 alpha-2 code. */
@@ -267,6 +269,15 @@ export class ProviderRegistry {
       }),
     );
     return { ...result, items: [...result.items].sort((a, b) => b.releasedOn.localeCompare(a.releasedOn)) };
+  }
+
+  /** Other artists' versions from all providers, one per artist and title; confirmed if any source says so. */
+  async queryTrackVersions(track: TrackRef, limit: number): Promise<ListQueryResult<TrackVersion>> {
+    return this.#queryList(
+      (p) => p.trackVersions?.(track, limit),
+      (v) => trackKey(v.track),
+      (a, b) => ({ track: mergeTracks(a.track, b.track), confirmed: a.confirmed || b.confirmed }),
+    );
   }
 
   /** Tags for a track from all providers, deduped, best providers first. */

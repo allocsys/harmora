@@ -58,3 +58,15 @@ export function workTitle(title: string): string {
 export function isVersion(title: string): boolean {
   return workTitle(title) !== normalizeText(title);
 }
+
+/**
+ * Whether two recordings with these names could be a song and someone else's version of it: the
+ * same title once version marks are off, and neither artist credit contains the other.
+ */
+export function isOtherVersion(of: TrackRef, found: TrackRef): boolean {
+  if (workTitle(found.title) !== workTitle(of.title)) return false;
+  const a = normalizeText(of.artist);
+  const b = normalizeText(found.artist);
+  if (a === "" || b === "" || a.includes(b) || b.includes(a)) return false;
+  return !/karaoke|tribute|کارائوکی/i.test(`${found.artist} ${found.title}`);
+}

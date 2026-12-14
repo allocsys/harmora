@@ -178,3 +178,20 @@ test("artistReleases lists dated albums, singles and EPs newest first, skipping 
   ]);
   assert.deepEqual(await need(provider.artistReleases)("nobody", 5), []);
 });
+
+test("trackVersions keeps one same-titled song per other artist", async () => {
+  const { provider, calls } = make({
+    "/search": {
+      data: [
+        song(1, "Gole Yakh", "Kourosh Yaghmaei"),
+        song(2, "Gole Yakh (Remix)", "Ebi"),
+        song(3, "Gole Yakh", "Ebi"),
+        song(4, "Gole Yakh Part Two", "Dariush"),
+        song(5, "Gole Yakh", "Karaoke Stars"),
+      ],
+    },
+  });
+  const found = await provider.trackVersions?.({ title: "Gole Yakh - Live", artist: "Kourosh Yaghmaei" }, 5);
+  assert.deepEqual(found?.map((v) => [v.track.externalIds.deezer, v.confirmed]), [["2", false]]);
+  assert.equal(calls[0]?.searchParams.get("q"), 'track:"gole yakh"');
+});
