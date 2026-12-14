@@ -87,6 +87,13 @@ export interface Release {
   readonly externalIds: Readonly<Record<string, string>>;
 }
 
+/** The words of a song, as a provider has them. Never stored: fetched when asked for. */
+export interface Lyrics {
+  /** Plain text, one line per sung line, blank lines between sections. Empty for an instrumental. */
+  readonly text: string;
+  readonly instrumental: boolean;
+}
+
 /** Another artist's recording of a song with the same title. */
 export interface TrackVersion {
   readonly track: Track;

@@ -1,5 +1,5 @@
 import { normalizeText, trackKey } from "./normalize.ts";
-import type { Artist, ArtistInfo, Release, Track, TrackRef, TrackVersion } from "./types.ts";
+import type { Artist, ArtistInfo, Lyrics, Release, Track, TrackRef, TrackVersion } from "./types.ts";
 
 /**
  * A music data source plugin. Every capability is optional: a provider
@@ -27,6 +27,8 @@ export interface Provider {
   searchArtists?(query: string, limit: number): Promise<readonly Artist[]>;
   /** A fresh link to the track's short audio preview. Such links expire within minutes, so ask when it is needed. */
   previewUrl?(track: Track): Promise<string | undefined>;
+  /** The song's words, or undefined if the source doesn't have them. Never cached or stored. */
+  lyrics?(track: TrackRef): Promise<Lyrics | undefined>;
 }
 
 /** Capabilities that return tracks and can therefore be merged and deduped. */
@@ -254,6 +256,23 @@ export class ProviderRegistry {
       }
     }
     return undefined;
+  }
+
+  /** The song's lyrics from the best provider that has them; a provider that fails is skipped. */
+  async queryLyrics(track: TrackRef): Promise<{ readonly lyrics: Lyrics | undefined; readonly failed: boolean }> {
+    const entries = [...this.#entries.values()]
+      .filter((e) => typeof e.provider.lyrics === "function")
+      .sort((a, b) => b.weight - a.weight);
+    let failed = false;
+    for (const { provider } of entries) {
+      try {
+        const lyrics = await provider.lyrics?.(track);
+        if (lyrics !== undefined) return { lyrics, failed: false };
+      } catch {
+        failed = true;
+      }
+    }
+    return { lyrics: undefined, failed };
   }
 
   /** An artist's releases from all providers, deduped by title, newest first. */

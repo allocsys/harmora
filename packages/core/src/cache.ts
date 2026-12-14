@@ -21,8 +21,8 @@ interface Entry {
   expiresAt: number;
 }
 
-/** Preview links expire within minutes, so that capability is passed through, never cached. */
-const CAPABILITIES: Record<Exclude<ProviderCapability, "previewUrl">, true> = {
+/** Preview links expire within minutes and lyrics are never kept, so those capabilities are passed through, never cached. */
+const CAPABILITIES: Record<Exclude<ProviderCapability, "previewUrl" | "lyrics">, true> = {
   similarTracks: true,
   similarArtists: true,
   artistTopTracks: true,
@@ -84,6 +84,7 @@ export function withCache(provider: Provider, options: CacheOptions = {}): Provi
       cached(JSON.stringify([name, ...args]), options.ttlByCapability?.[name] ?? ttlMs, async () => method.apply(provider, args));
   }
   if (provider.previewUrl) wrapped.previewUrl = provider.previewUrl.bind(provider);
+  if (provider.lyrics) wrapped.lyrics = provider.lyrics.bind(provider);
   return wrapped as unknown as Provider;
 }
 
