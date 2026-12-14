@@ -15,8 +15,7 @@ import type { SeedTrack } from "./seed.ts";
 import { inlineResult } from "./inline.ts";
 import { TEXT, askAbout, describeReason } from "./text.ts";
 import type { Lang } from "./text.ts";
-import { pieces } from "./translate.ts";
-import type { Translate } from "./translate.ts";
+import { googleTranslateUrl, pieces } from "./translate.ts";
 
 const PLATFORM = "telegram";
 const SONGS_PER_REQUEST = 8;
@@ -73,8 +72,6 @@ export interface BotOptions {
   readonly autoPreviewDelayMs?: number;
   /** How long typing must pause before an inline search runs. Default 400 ms. */
   readonly inlineDelayMs?: number;
-  /** Translates lyrics and pasted lines. Without it the bot only writes them in Latin letters. */
-  readonly translate?: Translate;
 }
 
 function langOf(user: TelegramUser): Lang {
@@ -338,7 +335,6 @@ export function createBot({
   autoPreview = false,
   autoPreviewDelayMs = 1000,
   inlineDelayMs = 400,
-  translate,
 }: BotOptions) {
   // Updates from one person run in order, so two messages can't create two profiles.
   const queues = new Map<number, Promise<void>>();
@@ -1113,8 +1109,6 @@ export function createBot({
       if (argument === "") return void (await send(chatId, t.translateUsage));
       if (!allowLookup(user.id)) return void (await send(chatId, t.tooFast));
       const line = argument.slice(0, MAX_LINE_LENGTH);
-      // Latin text can't be romanized, so without a translator there is nothing to give back.
-      if (translate === undefined && !hasPersianScript(line)) return void (await send(chatId, t.translateFailed));
       await sendAids(chatId, line, lang);
     } else if (command === "avoid") {
       await avoid(chatId, user, argument);
@@ -1466,7 +1460,12 @@ export function createBot({
   }
 
   /** Telegram refuses messages over 4096 characters, so long text goes in several, cut at line breaks. */
-  async function sendChunks(chatId: number, head: string, text: string): Promise<void> {
+  async function sendChunks(
+    chatId: number,
+    head: string,
+    text: string,
+    markup?: { inline_keyboard: Button[][] },
+  ): Promise<void> {
     const chunks = pieces(text, 3000);
     for (const [i, chunk] of chunks.entries()) {
       await api("sendMessage", {
@@ -1474,26 +1473,24 @@ export function createBot({
         text: `${i === 0 ? `${head}\n\n` : ""}${escapeHtml(chunk)}`,
         parse_mode: "HTML",
         link_preview_options: { is_disabled: true },
+        // Under the last message, so it is the one thing left to tap.
+        ...(markup && i === chunks.length - 1 ? { reply_markup: markup } : {}),
       });
     }
   }
 
-  /** The text in Latin letters when it is Persian, and translated when a translator is set up. */
+  /** A button that opens the text in Google Translate: into English for Persian, into the person's language otherwise. */
+  function translateButton(text: string, lang: Lang): { inline_keyboard: Button[][] } | undefined {
+    const url = googleTranslateUrl(text, hasPersianScript(text) ? "en" : lang);
+    return url === undefined ? undefined : { inline_keyboard: [[{ text: TEXT[lang].translateGoogle, url }]] };
+  }
+
+  /** Persian text again in Latin letters with the Google Translate button under it; other text only gets the button. */
   async function sendAids(chatId: number, text: string, lang: Lang): Promise<void> {
     const t = TEXT[lang];
-    const persian = hasPersianScript(text);
-    if (persian) await sendChunks(chatId, `<b>${t.lyricsRoman}</b>`, romanizePersian(text));
-    if (translate === undefined) return;
-    try {
-      const out = await translate(text, persian ? "en" : lang);
-      // Already in that language: the service hands the text back.
-      if (out !== undefined && normalizeText(out) !== normalizeText(text)) {
-        await sendChunks(chatId, `<b>${t.lyricsMeaning}</b>`, out);
-      }
-    } catch (error) {
-      log(`translate: ${error instanceof Error ? error.message : String(error)}`);
-      await api("sendMessage", { chat_id: chatId, text: t.translateFailed });
-    }
+    const markup = translateButton(text, lang);
+    if (hasPersianScript(text)) return sendChunks(chatId, `<b>${t.lyricsRoman}</b>`, romanizePersian(text), markup);
+    if (markup) await api("sendMessage", { chat_id: chatId, text: t.translateOpen, reply_markup: markup });
   }
 
   /** Lyrics are fetched when asked for and never kept. */
@@ -1512,8 +1509,10 @@ export function createBot({
     if (lyrics.instrumental) {
       return void (await api("sendMessage", { chat_id: chatId, text: `${head}\n\n${t.lyricsInstrumental}`, parse_mode: "HTML" }));
     }
-    await sendChunks(chatId, head, lyrics.text);
-    await sendAids(chatId, lyrics.text, lang);
+    const persian = hasPersianScript(lyrics.text);
+    // Latin-letter lyrics carry the button themselves; Persian ones get it under their Latin spelling.
+    await sendChunks(chatId, head, lyrics.text, persian ? undefined : translateButton(lyrics.text, lang));
+    if (persian) await sendAids(chatId, lyrics.text, lang);
   }
 
   async function sendVersions(chatId: number, userId: string, id: string, lang: Lang): Promise<void> {

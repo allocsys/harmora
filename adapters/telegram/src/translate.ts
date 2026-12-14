@@ -1,16 +1,4 @@
-/** Translates text into `to`, or undefined when the service says nothing useful. Throws when it can't be reached. */
-export type Translate = (text: string, to: "en" | "fa") => Promise<string | undefined>;
-
-export interface LibreTranslateOptions {
-  /** Base address of a LibreTranslate-compatible server, e.g. https://libretranslate.example.com */
-  readonly url: string;
-  readonly apiKey?: string | undefined;
-  /** Injectable for tests. Defaults to the global fetch. */
-  readonly fetch?: typeof fetch;
-  readonly timeoutMs?: number;
-}
-
-/** The servers refuse long texts, so a song goes in pieces cut at line breaks. */
+/** Telegram refuses messages over 4096 characters, so a long text goes in pieces cut at line breaks. */
 const MAX_PIECE = 1800;
 
 /** Splits at line breaks into pieces of at most `max` characters; one longer line is cut. */
@@ -32,36 +20,35 @@ export function pieces(text: string, max = MAX_PIECE): string[] {
   return out;
 }
 
-export function createLibreTranslate(options: LibreTranslateOptions): Translate {
-  const doFetch = options.fetch ?? globalThis.fetch;
-  const endpoint = `${options.url.replace(/\/+$/, "")}/translate`;
-  const timeoutMs = options.timeoutMs ?? 15_000;
+/** Telegram buttons take addresses of about 2000 characters, so a long text is opened in part. */
+const MAX_URL = 1800;
 
-  async function one(q: string, target: string): Promise<string> {
-    const response = await doFetch(endpoint, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        q,
-        source: "auto",
-        target,
-        format: "text",
-        ...(options.apiKey ? { api_key: options.apiKey } : {}),
-      }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!response.ok) throw new Error(`translation request failed with HTTP ${response.status}`);
-    const data: unknown = await response.json();
-    const text = typeof data === "object" && data !== null ? (data as { translatedText?: unknown }).translatedText : undefined;
-    if (typeof text !== "string") throw new Error("translation request returned no text");
-    return text;
+/**
+ * An address that opens Google Translate with the text filled in: as many whole
+ * lines as fit, or the start of the first line when even that is too long.
+ * Undefined when there is no text.
+ */
+export function googleTranslateUrl(text: string, to: "en" | "fa"): string | undefined {
+  const base = `https://translate.google.com/?sl=auto&tl=${to}&op=translate&text=`;
+  const fits = (candidate: string) => base.length + encodeURIComponent(candidate).length <= MAX_URL;
+  try {
+    const lines = text.trim().split("\n");
+    let kept = "";
+    for (const line of lines) {
+      const next = kept === "" ? line : `${kept}\n${line}`;
+      if (!fits(next)) break;
+      kept = next;
+    }
+    if (kept === "") {
+      // Take as much of the first line as fits, never splitting a character.
+      for (const char of lines[0] ?? "") {
+        if (!fits(kept + char)) break;
+        kept += char;
+      }
+    }
+    return kept.trim() === "" ? undefined : `${base}${encodeURIComponent(kept)}`;
+  } catch {
+    // Text with a broken character can't be put in an address.
+    return undefined;
   }
-
-  return async (text, to) => {
-    const wanted = text.trim();
-    if (wanted === "") return undefined;
-    const done: string[] = [];
-    for (const piece of pieces(wanted)) done.push(await one(piece, to));
-    return done.join("\n");
-  };
 }

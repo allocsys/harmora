@@ -4,7 +4,6 @@
  *   WEBHOOK_URL              public https address; without it the bot polls
  *   DATABASE_URL             Postgres; without it data is lost on restart
  *   PORT, WEBHOOK_SECRET, MUSICBRAINZ_USER_AGENT, TELEGRAM_API_URL   optional
- *   LIBRETRANSLATE_URL, LIBRETRANSLATE_KEY   optional; translation is off without the URL
  */
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -18,7 +17,6 @@ import type { Update } from "./api.ts";
 import { createReleaseAlerts } from "./alerts.ts";
 import { createBot } from "./bot.ts";
 import { WEBHOOK_PATH, createHttpServer } from "./server.ts";
-import { createLibreTranslate } from "./translate.ts";
 
 const env = (name: string): string | undefined => process.env[name]?.trim() || undefined;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -57,10 +55,6 @@ const stored = artistInfo ? withStoredArtistInfo(musicBrainz, artistInfo) : musi
 registry.register(withCache(stored, { ttlByCapability: { artistInfo: 24 * 60 * 60 * 1000 } }));
 // Lyrics are fetched when asked for and never kept.
 registry.register(createLrclibProvider({ userAgent }));
-const translatorUrl = env("LIBRETRANSLATE_URL");
-const translate = translatorUrl
-  ? createLibreTranslate({ url: translatorUrl, apiKey: env("LIBRETRANSLATE_KEY") })
-  : undefined;
 
 const api = createTelegramApi(token, env("TELEGRAM_API_URL"));
 const engine = new RecommendationEngine({ registry, store });
@@ -69,7 +63,6 @@ const dispatch = createBot({
   engine,
   store,
   fetch: quotaFetch(globalThis.fetch, deezerQuota, "deezer.com"),
-  ...(translate ? { translate } : {}),
   // Off unless asked for: every card looked at costs the data source a preview lookup.
   autoPreview: ["1", "true", "yes", "on"].includes(env("AUTO_PREVIEW")?.toLowerCase() ?? ""),
 });
