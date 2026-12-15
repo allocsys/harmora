@@ -1792,6 +1792,10 @@ test("friends pair only after the invited one agrees, then blend, and deleting r
   // A gift reaches the friend as a button only; its songs come from their own artists when opened.
   sent.length = 0;
   await press(1, `gs:${await userId(2)}`);
+  const choices = sent.at(-1)!.params.reply_markup.inline_keyboard.map((row: any) => row[0].callback_data);
+  assert.deepEqual(choices, [`gt:${await userId(2)}`, `gm:${await userId(2)}`]);
+  sent.length = 0;
+  await press(1, choices[0]!);
   assert.deepEqual(sent.filter((s) => s.method === "sendMessage").map((s) => s.params.chat_id), [2, 1]);
   assert.ok(!sent.some((s) => s.method === "sendPhoto"));
   const open = sent.find((s) => s.method === "sendMessage")!.params.reply_markup.inline_keyboard[0][0].callback_data;
@@ -1803,9 +1807,16 @@ test("friends pair only after the invited one agrees, then blend, and deleting r
   assert.match(gift.params.caption, /A gift/);
 
   sent.length = 0;
-  await press(1, `gs:${await userId(2)}`);
+  await press(1, `gm:${await userId(2)}`);
   assert.deepEqual(sent.filter((s) => s.method === "sendMessage").map((s) => s.params.chat_id), [1]);
   assert.match(String(sent.at(-1)!.params.text), /already sent/);
+
+  // The other way round, a mixed gift opens as a blend of both.
+  sent.length = 0;
+  await press(2, `gm:${await userId(1)}`);
+  const mixed = sent.find((s) => s.method === "sendMessage")!.params;
+  assert.match(mixed.text, /both your tastes/);
+  assert.equal(mixed.reply_markup.inline_keyboard[0][0].callback_data, `bl:${await userId(2)}`);
 
   await say(2, "/delete");
   assert.equal((await friendsOf(1)).length, 0);

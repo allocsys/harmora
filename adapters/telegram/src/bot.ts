@@ -1221,7 +1221,7 @@ export function createBot({
       return suggest(chatId, query.from, release, "", card, "batch", { occasion: occasion as Occasion });
     }
 
-    const social = /^(?:(fr|fi|fn)|(fx|bl|gs|gf):([A-Za-z0-9-]+)|(fy):([A-Za-z0-9-]+):([0-9a-f]+))$/.exec(data);
+    const social = /^(?:(fr|fi|fn)|(fx|bl|gs|gt|gm|gf):([A-Za-z0-9-]+)|(fy):([A-Za-z0-9-]+):([0-9a-f]+))$/.exec(data);
     if (social) {
       await answer();
       if (chatId === undefined) return;
@@ -1232,7 +1232,8 @@ export function createBot({
       if (plain === "fi") return friends.invite(chatId, query.from, userId);
       if (yes) return friends.accept(chatId, query.from, userId, from!, token!);
       if (verb === "fx") return friends.stop(chatId, query.from, userId, other!);
-      if (verb === "gs") return friends.gift(chatId, query.from, userId, other!);
+      if (verb === "gs") return friends.giftChoice(chatId, query.from, userId, other!);
+      if (verb === "gt" || verb === "gm") return friends.gift(chatId, query.from, userId, other!, verb === "gm");
       // A blend or a gift only with someone who is still sharing.
       if (!(await friends.list(userId)).some((f) => f.userId === other)) return void (await send(chatId, t.inviteGone));
       const card = query.message?.photo ? messageId : undefined;
