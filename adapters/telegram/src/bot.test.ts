@@ -1789,6 +1789,24 @@ test("friends pair only after the invited one agrees, then blend, and deleting r
   const card = sent.find((s) => s.method === "sendPhoto")!;
   assert.match(card.params.caption, /both like|side/);
 
+  // A gift reaches the friend as a button only; its songs come from their own artists when opened.
+  sent.length = 0;
+  await press(1, `gs:${await userId(2)}`);
+  assert.deepEqual(sent.filter((s) => s.method === "sendMessage").map((s) => s.params.chat_id), [2, 1]);
+  assert.ok(!sent.some((s) => s.method === "sendPhoto"));
+  const open = sent.find((s) => s.method === "sendMessage")!.params.reply_markup.inline_keyboard[0][0].callback_data;
+  assert.equal(open, `gf:${await userId(1)}`);
+  sent.length = 0;
+  await press(2, open);
+  const gift = sent.find((s) => s.method === "sendPhoto")!;
+  assert.equal(gift.params.chat_id, 2);
+  assert.match(gift.params.caption, /A gift/);
+
+  sent.length = 0;
+  await press(1, `gs:${await userId(2)}`);
+  assert.deepEqual(sent.filter((s) => s.method === "sendMessage").map((s) => s.params.chat_id), [1]);
+  assert.match(String(sent.at(-1)!.params.text), /already sent/);
+
   await say(2, "/delete");
   assert.equal((await friendsOf(1)).length, 0);
 });
