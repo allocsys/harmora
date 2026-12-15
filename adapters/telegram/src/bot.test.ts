@@ -1793,9 +1793,9 @@ test("friends pair only after the invited one agrees, then blend, and deleting r
   sent.length = 0;
   await press(1, `gs:${await userId(2)}`);
   const choices = sent.at(-1)!.params.reply_markup.inline_keyboard.map((row: any) => row[0].callback_data);
-  assert.deepEqual(choices, [`gt:${await userId(2)}`, `gm:${await userId(2)}`]);
+  assert.deepEqual(choices, [`gg:${await userId(2)}`, `gt:${await userId(2)}`, `gm:${await userId(2)}`]);
   sent.length = 0;
-  await press(1, choices[0]!);
+  await press(1, choices[1]!);
   assert.deepEqual(sent.filter((s) => s.method === "sendMessage").map((s) => s.params.chat_id), [2, 1]);
   assert.ok(!sent.some((s) => s.method === "sendPhoto"));
   const open = sent.find((s) => s.method === "sendMessage")!.params.reply_markup.inline_keyboard[0][0].callback_data;
@@ -1810,6 +1810,16 @@ test("friends pair only after the invited one agrees, then blend, and deleting r
   await press(1, `gm:${await userId(2)}`);
   assert.deepEqual(sent.filter((s) => s.method === "sendMessage").map((s) => s.params.chat_id), [1]);
   assert.match(String(sent.at(-1)!.params.text), /already sent/);
+
+  // The sender's own taste, once a day has passed.
+  await store.saveSession(await userId(1), "gifts-sent", {});
+  sent.length = 0;
+  await press(1, choices[0]!);
+  const own = sent.find((s) => s.method === "sendMessage")!.params.reply_markup.inline_keyboard[0][0].callback_data;
+  assert.equal(own, `gv:${await userId(1)}`);
+  sent.length = 0;
+  await press(2, own);
+  assert.match(sent.find((s) => s.method === "sendPhoto")!.params.caption, /your friend's taste/);
 
   // The other way round, a mixed gift opens as a blend of both.
   sent.length = 0;

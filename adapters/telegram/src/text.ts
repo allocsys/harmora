@@ -61,6 +61,8 @@ const en = {
   blendWith: "Blend with",
   giftFrom: "🎁 {name} sent you a gift deck.",
   giftChoose: "What should {name}'s gift be made from?",
+  giftMine: "🙋 My taste",
+  giftFromMine: "🎁 {name} sent you a gift deck from their own taste.",
   giftTheirs: "🎧 Their taste",
   giftMixed: "🤝 Both our tastes",
   giftFromMixed: "🎁 {name} sent you a gift deck from both your tastes.",
@@ -202,6 +204,8 @@ const fa: typeof en = {
   blendWith: "ترکیب با",
   giftFrom: "🎁 {name} برایت یک دسته آهنگ هدیه فرستاد.",
   giftChoose: "هدیه برای {name} از چه ساخته شود؟",
+  giftMine: "🙋 سلیقهٔ من",
+  giftFromMine: "🎁 {name} برایت دسته‌ای از سلیقهٔ خودش هدیه فرستاد.",
   giftTheirs: "🎧 سلیقهٔ خودش",
   giftMixed: "🤝 سلیقهٔ هر دو",
   giftFromMixed: "🎁 {name} برایت دسته‌ای از سلیقهٔ هر دوی شما هدیه فرستاد.",
@@ -333,7 +337,9 @@ export function describeReason(reason: RecommendationReason, lang: Lang): string
           ? isFa ? "از طرف تو" : "From your side"
           : isFa ? "از طرف دوستت" : "From your friend's side";
     case "gift":
-      return isFa ? "هدیه: از خواننده‌هایی که دوست داری" : "A gift: by an artist you like";
+      return reason.from === "you"
+        ? isFa ? "هدیه: از خواننده‌هایی که دوست داری" : "A gift: by an artist you like"
+        : isFa ? "هدیه: از سلیقهٔ دوستت" : "A gift: from your friend's taste";
     case "mood":
       return isFa ? `حال‌وهوای ${reason.mood}` : `${reason.mood} mood`;
     case "country-chart":
