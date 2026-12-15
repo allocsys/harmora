@@ -49,7 +49,7 @@ const en = {
   translateUsage: "Send /translate and a line, like /translate دلم برات تنگ شده, and I'll write it in Latin letters and open it in Google Translate.",
   friends: "🤝 Friends",
   friendsNone: "No friends here yet. Send someone your invite link to compare taste.",
-  friendsHome: "Your friends. Blend makes a deck from both of your artists.",
+  friendsHome: "Your friends. Blend makes a deck from both of your artists. 🎁 sends a friend a deck from theirs.",
   invite: "✉️ Invite a friend",
   inviteText: "Send this link to a friend. It works for 7 days:",
   inviteGone: "That invite no longer works. Ask for a new link.",
@@ -59,6 +59,11 @@ const en = {
   decline: "No thanks",
   declined: "Nothing was shared.",
   blendWith: "Blend with",
+  giftFrom: "🎁 {name} sent you a gift deck.",
+  giftOpen: "🎁 Open the gift",
+  giftSent: "🎁 Gift sent to {name}.",
+  giftToday: "You already sent {name} a gift today. Try again tomorrow.",
+  giftFailed: "I couldn't reach {name}.",
   stopSharing: "✖️ Stop",
   stopped: "Stopped sharing.",
   friendsFull: "One of you has the most friends allowed. Remove one first.",
@@ -181,7 +186,7 @@ const fa: typeof en = {
   translateUsage: "/translate و یک خط بفرست، مثل /translate دلم برات تنگ شده، تا با حروف لاتین بنویسمش و ترجمه‌اش کنم.",
   friends: "🤝 دوستان",
   friendsNone: "هنوز دوستی اینجا نیست. لینک دعوتت را برای کسی بفرست تا سلیقه‌ها را مقایسه کنید.",
-  friendsHome: "دوستانت. «ترکیب» دسته‌ای از خواننده‌های هر دوی شما می‌سازد.",
+  friendsHome: "دوستانت. «ترکیب» دسته‌ای از خواننده‌های هر دوی شما می‌سازد. 🎁 برای دوستت دسته‌ای از خواننده‌های خودش می‌فرستد.",
   invite: "✉️ دعوت دوست",
   inviteText: "این لینک را برای دوستت بفرست. تا ۷ روز کار می‌کند:",
   inviteGone: "این دعوت دیگر کار نمی‌کند. لینک تازه بخواه.",
@@ -191,6 +196,11 @@ const fa: typeof en = {
   decline: "نه، ممنون",
   declined: "چیزی به اشتراک گذاشته نشد.",
   blendWith: "ترکیب با",
+  giftFrom: "🎁 {name} برایت یک دسته آهنگ هدیه فرستاد.",
+  giftOpen: "🎁 باز کردن هدیه",
+  giftSent: "🎁 هدیه برای {name} فرستاده شد.",
+  giftToday: "امروز برای {name} هدیه فرستاده‌ای. فردا دوباره امتحان کن.",
+  giftFailed: "نشد به {name} برسانم.",
   stopSharing: "✖️ قطع",
   stopped: "اشتراک قطع شد.",
   friendsFull: "یکی از شما به بیشترین تعداد دوست رسیده. اول یکی را حذف کنید.",
@@ -314,6 +324,8 @@ export function describeReason(reason: RecommendationReason, lang: Lang): string
         : reason.from === "you"
           ? isFa ? "از طرف تو" : "From your side"
           : isFa ? "از طرف دوستت" : "From your friend's side";
+    case "gift":
+      return isFa ? "هدیه: از خواننده‌هایی که دوست داری" : "A gift: by an artist you like";
     case "mood":
       return isFa ? `حال‌وهوای ${reason.mood}` : `${reason.mood} mood`;
     case "country-chart":

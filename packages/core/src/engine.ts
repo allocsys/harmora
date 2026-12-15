@@ -1,6 +1,7 @@
 import { matchTastes } from "./social.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { resolveArtistKeys } from "./aliases.ts";
+import type { ArtistKey } from "./aliases.ts";
 import { activeAnswers, sharedTrait, traitsOf } from "./feedback.ts";
 import { isVersion, normalizeText, trackKey, workTitle } from "./normalize.ts";
 import type { ProviderFailure, ProviderRegistry, TrackQueryResult } from "./provider.ts";
@@ -109,6 +110,7 @@ export type RecommendationReason =
   | { readonly kind: "mood"; readonly mood: string }
   | { readonly kind: "occasion"; readonly occasion: Occasion }
   | { readonly kind: "blend"; readonly from: "you" | "friend" | "both" }
+  | { readonly kind: "gift" }
   | { readonly kind: "country-chart"; readonly country: string }
   | { readonly kind: "artist-catalog"; readonly artist: string };
 
@@ -273,6 +275,8 @@ const CHART_DEPTH = 50;
 /** Artists each side brings to a blend, and songs from each. */
 const BLEND_ARTISTS = 4;
 const BLEND_PER_ARTIST = 2;
+/** A gift draws on more of the artists, fewer songs from each. */
+const GIFT_ARTISTS = 8;
 const SHARED_SHOWN = 5;
 const KNOWN_SESSION = "known-songs";
 const MAX_KNOWN_SONGS = 1000;
@@ -280,6 +284,15 @@ const LISTS_SESSION = "user-lists";
 export const MAX_LISTS = 10;
 export const MAX_LIST_SONGS = 30;
 const MAX_LIST_NAME = 40;
+
+/** One listener's likings, as far as another may draw on them. */
+interface SharedTaste {
+  readonly profile: UserProfile;
+  readonly all: readonly StoredRating[];
+  readonly taste: Taste;
+  readonly keyOf: ArtistKey;
+  readonly names: ReadonlyMap<string, string>;
+}
 
 /** Songs the listener likes, sorted three ways. See `collections`. */
 export interface Collections {
@@ -843,7 +856,7 @@ export class RecommendationEngine {
   }
 
   /** One listener's likings, without the guilty pleasures: those are theirs alone. */
-  async #sharedTaste(userId: UserId) {
+  async #sharedTaste(userId: UserId): Promise<SharedTaste> {
     const profile = await this.#profile(userId);
     const all = await this.#store.listRatings(userId);
     const ratings = all.filter((r) => !r.guilty);
@@ -901,6 +914,32 @@ export class RecommendationEngine {
       if (onlyOther[i] !== undefined) seed(onlyOther[i]!, "friend");
     }
 
+    return this.#fromArtists(mine, theirs, [...seeds].map(([key, { name, from }]) => ({ key, name, reason: { kind: "blend" as const, from } })), count);
+  }
+
+  /**
+   * A deck for `userId` from their own favorite artists, for a friend to send as a
+   * present. It is built for the receiver, so the sender learns nothing about them.
+   */
+  async gift(userId: UserId, count: number): Promise<RecommendResult> {
+    const mine = await this.#sharedTaste(userId);
+    const seeds = [...mine.names]
+      .filter(([key]) => (mine.taste.artists.get(key) ?? 0) > 0)
+      .sort(([a], [b]) => (mine.taste.artists.get(b) ?? 0) - (mine.taste.artists.get(a) ?? 0))
+      .slice(0, GIFT_ARTISTS)
+      .map(([key, name]) => ({ key, name, reason: { kind: "gift" as const } }));
+    return this.#fromArtists(mine, mine, seeds, count);
+  }
+
+  /** Songs for `mine` from the seed artists, one each in turn, skipping what either side rules out. */
+  async #fromArtists(
+    mine: SharedTaste,
+    theirs: typeof mine,
+    seeds: readonly { key: string; name: string; reason: RecommendationReason }[],
+    count: number,
+  ): Promise<RecommendResult> {
+    const userId = mine.profile.userId;
+    const keyOf = mine.keyOf;
     const workOf = (track: TrackRef) => `${keyOf(track.artist)}\u0000${workTitle(track.title)}`;
     const known = new Set(
       [...mine.all.map((r) => r.track), ...mine.profile.favoriteTracks, ...(await this.#knownSongs(userId))].map(workOf),
@@ -912,7 +951,7 @@ export class RecommendationEngine {
 
     const failures: ProviderFailure[] = [];
     const perSeed = await Promise.all(
-      [...seeds].filter(([key]) => !avoided.has(key)).map(async ([, { name, from }]) => {
+      seeds.filter(({ key }) => !avoided.has(key)).map(async ({ name, reason }) => {
         const result = await this.#registry.queryTracks("artistTopTracks", name, PER_SOURCE_LIMIT);
         failures.push(...result.failures);
         const songs = result.candidates
@@ -921,7 +960,7 @@ export class RecommendationEngine {
           .filter((track) => !(hideExplicit && track.explicit === true))
           .filter((track) => !(mine.profile.strictLanguage && mine.profile.languages.length > 0 && !languageAllowed(track, mine.profile.languages)))
           .sort((a, b) => Number(seenWorks.has(workOf(a))) - Number(seenWorks.has(workOf(b))));
-        return songs.map((track) => ({ track, from }));
+        return songs.map((track) => ({ track, reason }));
       }),
     );
     const chosen = new Map<string, Recommendation>();
@@ -933,7 +972,7 @@ export class RecommendationEngine {
         if (!next) continue;
         works.add(workOf(next.track));
         const id = songId(next.track);
-        chosen.set(id, { songId: id, track: next.track, group: "favorite", score: 0, reasons: [{ kind: "blend", from: next.from }] });
+        chosen.set(id, { songId: id, track: next.track, group: "favorite", score: 0, reasons: [next.reason] });
       }
     }
     const songs = apart([...chosen.values()], (song) => keyOf(song.track.artist));

@@ -11,6 +11,9 @@ import type { Lang } from "./text.ts";
 const FRIENDS = "friends";
 const INVITE = "friend-invite";
 const INVITE_MS = 7 * 24 * 60 * 60 * 1000;
+/** When each friend was last sent a gift, so nobody is flooded. */
+const GIFTS = "gifts-sent";
+const GIFT_EVERY_MS = 24 * 60 * 60 * 1000;
 export const MAX_FRIENDS = 10;
 
 export interface Friend {
@@ -84,10 +87,33 @@ export function createFriends({ api, engine, store, send, langOf, log }: Friends
       await send(chatId, friends.length === 0 ? t.friendsNone : t.friendsHome, [
         ...friends.map((f) => [
           { text: `🎧 ${t.blendWith} ${f.name}`, callback_data: `bl:${f.userId}` },
+          { text: "🎁", callback_data: `gs:${f.userId}` },
           { text: t.stopSharing, callback_data: `fx:${f.userId}` },
         ]),
         [{ text: t.invite, callback_data: "fi" }],
       ]);
+    },
+
+    /** Tells a friend there is a gift; the songs are only picked when they open it. */
+    async gift(chatId: number, user: TelegramUser, userId: string, otherId: string): Promise<void> {
+      const t = TEXT[langOf(user)];
+      const friend = (await list(userId)).find((f) => f.userId === otherId);
+      if (!friend) return void (await send(chatId, t.inviteGone));
+      const saved = ((await store.getSession(userId, GIFTS)) ?? {}) as Record<string, number>;
+      if (Date.now() - (saved[otherId] ?? 0) < GIFT_EVERY_MS) {
+        return void (await send(chatId, t.giftToday.replace("{name}", friend.name)));
+      }
+      const theirs = TEXT[friend.lang];
+      try {
+        await send(friend.chatId, theirs.giftFrom.replace("{name}", nameOf(user)), [
+          [{ text: theirs.giftOpen, callback_data: `gf:${userId}` }],
+        ]);
+      } catch (error) {
+        log(`gift: ${error instanceof Error ? error.message : String(error)}`);
+        return void (await send(chatId, t.giftFailed.replace("{name}", friend.name)));
+      }
+      await store.saveSession(userId, GIFTS, { ...saved, [otherId]: Date.now() });
+      await send(chatId, t.giftSent.replace("{name}", friend.name));
     },
 
     async invite(chatId: number, user: TelegramUser, userId: string): Promise<void> {
