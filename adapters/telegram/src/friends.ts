@@ -11,6 +11,8 @@ import type { Lang } from "./text.ts";
 const FRIENDS = "friends";
 const INVITE = "friend-invite";
 const INVITE_MS = 7 * 24 * 60 * 60 * 1000;
+/** What a gift is made from, as the sender sees it. */
+export type GiftKind = "mine" | "theirs" | "mixed";
 /** When each friend was last sent a gift, so nobody is flooded. */
 const GIFTS = "gifts-sent";
 const GIFT_EVERY_MS = 24 * 60 * 60 * 1000;
@@ -94,8 +96,23 @@ export function createFriends({ api, engine, store, send, langOf, log }: Friends
       ]);
     },
 
-    /** Tells a friend there is a gift; the songs are only picked when they open it. */
-    async gift(chatId: number, user: TelegramUser, userId: string, otherId: string): Promise<void> {
+    /** Asks what the gift should be made from. */
+    async giftChoice(chatId: number, user: TelegramUser, userId: string, otherId: string): Promise<void> {
+      const t = TEXT[langOf(user)];
+      const friend = (await list(userId)).find((f) => f.userId === otherId);
+      if (!friend) return void (await send(chatId, t.inviteGone));
+      await send(chatId, t.giftChoose.replace("{name}", friend.name), [
+        [{ text: t.giftMine, callback_data: `gg:${otherId}` }],
+        [{ text: t.giftTheirs, callback_data: `gt:${otherId}` }],
+        [{ text: t.giftMixed, callback_data: `gm:${otherId}` }],
+      ]);
+    },
+
+    /**
+     * Tells a friend there is a gift; the songs are only picked when they open it. A mixed
+     * gift opens as a blend of both tastes, seen from their side.
+     */
+    async gift(chatId: number, user: TelegramUser, userId: string, otherId: string, kind: GiftKind): Promise<void> {
       const t = TEXT[langOf(user)];
       const friend = (await list(userId)).find((f) => f.userId === otherId);
       if (!friend) return void (await send(chatId, t.inviteGone));
@@ -104,9 +121,11 @@ export function createFriends({ api, engine, store, send, langOf, log }: Friends
         return void (await send(chatId, t.giftToday.replace("{name}", friend.name)));
       }
       const theirs = TEXT[friend.lang];
+      const words = { mine: theirs.giftFromMine, theirs: theirs.giftFrom, mixed: theirs.giftFromMixed }[kind];
+      const opens = { mine: "gv", theirs: "gf", mixed: "bl" }[kind];
       try {
-        await send(friend.chatId, theirs.giftFrom.replace("{name}", nameOf(user)), [
-          [{ text: theirs.giftOpen, callback_data: `gf:${userId}` }],
+        await send(friend.chatId, words.replace("{name}", nameOf(user)), [
+          [{ text: theirs.giftOpen, callback_data: `${opens}:${userId}` }],
         ]);
       } catch (error) {
         log(`gift: ${error instanceof Error ? error.message : String(error)}`);

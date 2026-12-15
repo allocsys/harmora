@@ -181,6 +181,8 @@ interface Deck {
   readonly blend?: string | undefined;
   /** The friend who sent these songs as a present. */
   readonly gift?: string | undefined;
+  /** The friend whose own taste this present is made from. */
+  readonly giftFrom?: string | undefined;
   /** Songs the listener already liked, brought back. */
   readonly rediscover?: boolean;
   /** The stars the bot expects each song to get, made before any of them is rated. */
@@ -215,7 +217,7 @@ function card(deck: Deck) {
   nav.push(
     index < songs.length - 1
       ? { text: t.next, callback_data: `${turn}:${index + 1}` }
-      : { text: t.more, callback_data: deck.blind ? "blind" : deck.rediscover ? "redisc" : deck.chart ? `rg:${deck.chart}` : deck.emerging ? "em" : deck.albums ? "alb" : deck.occasion ? `oc:${deck.occasion}` : deck.blend ? `bl:${deck.blend}` : deck.gift ? `gf:${deck.gift}` : "go" },
+      : { text: t.more, callback_data: deck.blind ? "blind" : deck.rediscover ? "redisc" : deck.chart ? `rg:${deck.chart}` : deck.emerging ? "em" : deck.albums ? "alb" : deck.occasion ? `oc:${deck.occasion}` : deck.blend ? `bl:${deck.blend}` : deck.gift ? `gf:${deck.gift}` : deck.giftFrom ? `gv:${deck.giftFrom}` : "go" },
   );
   const starStyle = (n: number) => (n <= 2 ? { style: "danger" as const } : n >= 4 ? { style: "success" as const } : {});
   const stars: Button[] = [1, 2, 3, 4, 5].map((n) => ({
@@ -558,7 +560,7 @@ export function createBot({
    * `release` lets this person's next updates run while the search goes on, so
    * ratings and paging don't wait for it. Only one search runs at a time.
    */
-  async function suggest(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number, kind: SearchKind = "batch", only: Pick<RecommendOptions, "moodOnly" | "like" | "chart" | "emerging" | "albums" | "artist" | "occasion"> & { readonly blend?: string; readonly gift?: string } = {}): Promise<void> {
+  async function suggest(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId?: number, kind: SearchKind = "batch", only: Pick<RecommendOptions, "moodOnly" | "like" | "chart" | "emerging" | "albums" | "artist" | "occasion"> & { readonly blend?: string; readonly gift?: string; readonly giftFrom?: string } = {}): Promise<void> {
     const t = TEXT[langOf(user)];
     if (searching.has(user.id)) return void (await send(chatId, t.busy));
     // Everyone shares the sources' quotas: past a few searches at once, wait for one to end.
@@ -572,13 +574,13 @@ export function createBot({
     }
   }
 
-  async function search(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId: number | undefined, kind: SearchKind, only: Pick<RecommendOptions, "moodOnly" | "like" | "chart" | "emerging" | "albums" | "artist" | "occasion"> & { readonly blend?: string; readonly gift?: string }): Promise<void> {
+  async function search(chatId: number, user: TelegramUser, release: () => void, mood: string, cardId: number | undefined, kind: SearchKind, only: Pick<RecommendOptions, "moodOnly" | "like" | "chart" | "emerging" | "albums" | "artist" | "occasion"> & { readonly blend?: string; readonly gift?: string; readonly giftFrom?: string }): Promise<void> {
     const lang = langOf(user);
     const calibrating = kind === "calibrate";
     // Taste checks, games and blind sets are how a brand-new listener can start, profile or not.
     let exploring = kind === "calibrate" || kind === "battle" || kind === "quiz";
     // Looking around a country needs nothing about the listener either.
-    const touring = only.chart !== undefined || only.artist !== undefined || only.occasion !== undefined || only.blend !== undefined || only.gift !== undefined;
+    const touring = only.chart !== undefined || only.artist !== undefined || only.occasion !== undefined || only.blend !== undefined || only.gift !== undefined || only.giftFrom !== undefined;
     const profile = exploring || touring || kind === "blind" ? await ensureProfile(user) : await findProfile(user);
     const nothingToGoOn =
       profile &&
@@ -609,7 +611,7 @@ export function createBot({
               ? { text: TEXT[lang].blindButton, callback_data: "blind" }
               : kind === "rediscover"
                 ? { text: TEXT[lang].rediscoverButton, callback_data: "redisc" }
-                : { text: TEXT[lang].more, callback_data: only.chart ? `rg:${only.chart}` : only.emerging ? "em" : only.albums ? "alb" : only.occasion ? `oc:${only.occasion}` : only.blend ? `bl:${only.blend}` : only.gift ? `gf:${only.gift}` : "go" },
+                : { text: TEXT[lang].more, callback_data: only.chart ? `rg:${only.chart}` : only.emerging ? "em" : only.albums ? "alb" : only.occasion ? `oc:${only.occasion}` : only.blend ? `bl:${only.blend}` : only.gift ? `gf:${only.gift}` : only.giftFrom ? `gv:${only.giftFrom}` : "go" },
         ],
       ],
     };
@@ -628,6 +630,8 @@ export function createBot({
           ? { songs: await engine.rediscover(profile.userId, SONGS_PER_REQUEST), failures: [] }
           : only.gift !== undefined
             ? await engine.gift(profile.userId, SONGS_PER_REQUEST)
+          : only.giftFrom !== undefined
+            ? await engine.gift(profile.userId, SONGS_PER_REQUEST, only.giftFrom)
           : only.blend !== undefined
             ? await engine.blend(profile.userId, only.blend, SONGS_PER_REQUEST)
             : await engine.recommend(profile.userId, {
@@ -712,7 +716,7 @@ export function createBot({
       await api("deleteMessage", { chat_id: chatId, message_id: messageId }).catch(() => {});
       return;
     }
-    const deck: Deck = { songs, ratings: new Map(), lang, index: 0, ...(calibrating ? { calibrating } : {}), ...(kind === "blind" ? { blind: true } : {}), ...(kind === "rediscover" ? { rediscover: true } : {}), ...(only.emerging ? { emerging: true } : {}), ...(only.albums ? { albums: true } : {}), chart: only.chart, occasion: only.occasion, blend: only.blend, gift: only.gift };
+    const deck: Deck = { songs, ratings: new Map(), lang, index: 0, ...(calibrating ? { calibrating } : {}), ...(kind === "blind" ? { blind: true } : {}), ...(kind === "rediscover" ? { rediscover: true } : {}), ...(only.emerging ? { emerging: true } : {}), ...(only.albums ? { albums: true } : {}), chart: only.chart, occasion: only.occasion, blend: only.blend, gift: only.gift, giftFrom: only.giftFrom };
     // Guessed now, before any rating of this batch changes the taste. Blind sets keep the guess hidden.
     if (kind === "batch" && !calibrating && !profile.hideGuesses) {
       const guesses = await engine
@@ -1221,7 +1225,7 @@ export function createBot({
       return suggest(chatId, query.from, release, "", card, "batch", { occasion: occasion as Occasion });
     }
 
-    const social = /^(?:(fr|fi|fn)|(fx|bl|gs|gf):([A-Za-z0-9-]+)|(fy):([A-Za-z0-9-]+):([0-9a-f]+))$/.exec(data);
+    const social = /^(?:(fr|fi|fn)|(fx|bl|gs|gg|gt|gm|gf|gv):([A-Za-z0-9-]+)|(fy):([A-Za-z0-9-]+):([0-9a-f]+))$/.exec(data);
     if (social) {
       await answer();
       if (chatId === undefined) return;
@@ -1232,11 +1236,13 @@ export function createBot({
       if (plain === "fi") return friends.invite(chatId, query.from, userId);
       if (yes) return friends.accept(chatId, query.from, userId, from!, token!);
       if (verb === "fx") return friends.stop(chatId, query.from, userId, other!);
-      if (verb === "gs") return friends.gift(chatId, query.from, userId, other!);
+      if (verb === "gs") return friends.giftChoice(chatId, query.from, userId, other!);
+      const giftKind = verb === "gg" ? "mine" : verb === "gt" ? "theirs" : verb === "gm" ? "mixed" : undefined;
+      if (giftKind) return friends.gift(chatId, query.from, userId, other!, giftKind);
       // A blend or a gift only with someone who is still sharing.
       if (!(await friends.list(userId)).some((f) => f.userId === other)) return void (await send(chatId, t.inviteGone));
       const card = query.message?.photo ? messageId : undefined;
-      return suggest(chatId, query.from, release, "", card, "batch", verb === "gf" ? { gift: other! } : { blend: other! });
+      return suggest(chatId, query.from, release, "", card, "batch", verb === "gf" ? { gift: other! } : verb === "gv" ? { giftFrom: other! } : { blend: other! });
     }
 
     if (data === "alb") {

@@ -110,7 +110,7 @@ export type RecommendationReason =
   | { readonly kind: "mood"; readonly mood: string }
   | { readonly kind: "occasion"; readonly occasion: Occasion }
   | { readonly kind: "blend"; readonly from: "you" | "friend" | "both" }
-  | { readonly kind: "gift" }
+  | { readonly kind: "gift"; readonly from: "you" | "friend" }
   | { readonly kind: "country-chart"; readonly country: string }
   | { readonly kind: "artist-catalog"; readonly artist: string };
 
@@ -918,17 +918,19 @@ export class RecommendationEngine {
   }
 
   /**
-   * A deck for `userId` from their own favorite artists, for a friend to send as a
-   * present. It is built for the receiver, so the sender learns nothing about them.
+   * A present for `userId`: songs by their own favorite artists, or with `fromId`, by the
+   * sender's. It is built for the receiver, so the sender never sees what is in it.
    */
-  async gift(userId: UserId, count: number): Promise<RecommendResult> {
+  async gift(userId: UserId, count: number, fromId?: UserId): Promise<RecommendResult> {
     const mine = await this.#sharedTaste(userId);
-    const seeds = [...mine.names]
-      .filter(([key]) => (mine.taste.artists.get(key) ?? 0) > 0)
-      .sort(([a], [b]) => (mine.taste.artists.get(b) ?? 0) - (mine.taste.artists.get(a) ?? 0))
+    const source = fromId === undefined ? mine : await this.#sharedTaste(fromId);
+    const reason = { kind: "gift", from: fromId === undefined ? "you" : "friend" } as const;
+    const seeds = [...source.names]
+      .filter(([key]) => (source.taste.artists.get(key) ?? 0) > 0)
+      .sort(([a], [b]) => (source.taste.artists.get(b) ?? 0) - (source.taste.artists.get(a) ?? 0))
       .slice(0, GIFT_ARTISTS)
-      .map(([key, name]) => ({ key, name, reason: { kind: "gift" as const } }));
-    return this.#fromArtists(mine, mine, seeds, count);
+      .map(([, name]) => ({ key: mine.keyOf(name), name, reason }));
+    return this.#fromArtists(mine, source, seeds, count);
   }
 
   /** Songs for `mine` from the seed artists, one each in turn, skipping what either side rules out. */
