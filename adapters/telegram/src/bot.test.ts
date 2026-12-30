@@ -7,6 +7,7 @@ import type { Update } from "./api.ts";
 import { createTelegramApi } from "./api.ts";
 import { asBattle, createBattle } from "./battle.ts";
 import { createAllowance, createBot } from "./bot.ts";
+import { playlistFilename, playlistM3u } from "./menu.ts";
 import { seedFromLink } from "./seed.ts";
 import { createHttpServer } from "./server.ts";
 
@@ -36,12 +37,12 @@ function setup() {
       update_id: ++id,
       message: { message_id: id, from: { id: 7, language_code: lang }, chat: { id: 7, type }, text },
     });
-  const press = (data: string, photo = false) =>
+  const press = (data: string, photo = false, lang = "en") =>
     dispatch({
       update_id: ++id,
       callback_query: {
         id: "cb",
-        from: { id: 7 },
+        from: { id: 7, language_code: lang },
         data,
         message: { message_id: 100, chat: { id: 7, type: "private" }, ...(photo ? { photo: [{}] } : {}) },
       },
@@ -1415,9 +1416,39 @@ test("collections list songs by group, and export sends the whole list as plain 
   assert.equal(lines[0], "Artist 30 - Song 30");
   assert.ok(!sent.some((s) => s.method === "editMessageText"), "the screen stays as it was");
 
-  // The liked list has the same export.
+  // The same export also arrives as a .m3u playlist document, after the text.
+  const document = sent.find((s) => s.method === "sendDocument")!;
+  assert.ok(sent.indexOf(document) > sent.findLastIndex((s) => s.method === "sendMessage"));
+  assert.match(document.params.document.name, /\.m3u$/);
+  assert.match(String(document.params.caption), /30 songs as a playlist file \(\.m3u\)/);
+  const m3u = await (document.params.document as Blob).text();
+  assert.ok(m3u.startsWith("#EXTM3U\n#PLAYLIST:"));
+  assert.equal(m3u.match(/^#EXTINF:/gm)?.length, 30);
+  assert.match(m3u, /#EXTINF:-1,Artist 30 - Song 30\nhttps:\/\/www\.youtube\.com\/results\?search_query=Artist%2030%20Song%2030/);
+
+  // The liked list has the same export, captioned in Persian for a Persian listener.
   await press("m:s:0");
   assert.ok(data().includes("m:x:s"));
+  sent.length = 0;
+  await press("m:x:s", false, "fa");
+  const faDocument = sent.find((s) => s.method === "sendDocument")!;
+  assert.match(String(faDocument.params.caption), /فایل فهرست پخش \(\.m3u\)/);
+  assert.ok(sent.some((s) => s.method === "sendMessage"), "the plain text export is kept");
+});
+
+test("a .m3u playlist links Deezer when the id is known and searches YouTube otherwise", () => {
+  const m3u = playlistM3u("شب\nمن", [
+    { artist: "گوگوش", title: "من آمده‌ام", externalIds: { deezer: "42" } },
+    { artist: "Ebi", title: "Shab\nZadeh", externalIds: {} },
+  ]);
+  assert.equal(
+    m3u,
+    "#EXTM3U\n#PLAYLIST:شب من\n" +
+      "#EXTINF:-1,گوگوش - من آمده‌ام\nhttps://www.deezer.com/track/42\n" +
+      "#EXTINF:-1,Ebi - Shab Zadeh\nhttps://www.youtube.com/results?search_query=Ebi%20Shab%20Zadeh\n",
+  );
+  assert.equal(playlistFilename("📁 فهرست من!"), "فهرست-من.m3u");
+  assert.equal(playlistFilename("///"), "harmora-playlist.m3u");
 });
 
 test("a song can be marked as a guilty pleasure before or after rating, which only changes whether it trains taste", async () => {
