@@ -70,6 +70,30 @@ test("explicit lyrics and rank are kept, rank as popularity", async () => {
   );
 });
 
+test("duration is kept in seconds, and unknown or junk durations are left out", async () => {
+  const { provider } = make({
+    "/search": {
+      data: [
+        { ...song(1, "Long", "Star"), duration: 214 },
+        { ...song(2, "Zero", "Nobody"), duration: 0 },
+        { ...song(3, "Negative", "Nobody"), duration: -5 },
+        { ...song(4, "Text", "Nobody"), duration: "180" },
+        song(5, "Bare", "Unknown"),
+      ],
+    },
+  });
+  const found = await provider.search?.("x", 5);
+  assert.deepEqual(
+    found?.map((t) => t.durationSeconds),
+    [214, undefined, undefined, undefined, undefined],
+  );
+  // No duration key at all on the others, so older stored tracks stay the same shape.
+  assert.deepEqual(
+    found?.map((t) => "durationSeconds" in t),
+    [true, false, false, false, false],
+  );
+});
+
 test("unknown artists give nothing", async () => {
   const { provider } = make({});
   assert.deepEqual(await provider.artistTopTracks?.("nobody", 5), []);

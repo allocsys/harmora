@@ -33,6 +33,8 @@ export interface Track extends TrackRef {
   readonly artworkUrl?: string;
   /** Short audio preview (e.g. Deezer's 30 seconds), when the provider has one. */
   readonly previewUrl?: string;
+  /** Full length of the song in seconds, when the provider says. Absent on older stored tracks. */
+  readonly durationSeconds?: number;
   /** Whether the lyrics are explicit, when the provider says. */
   readonly explicit?: boolean;
   /** How well known the song is, 0 (obscure) to 1 (a hit), when the provider says. */

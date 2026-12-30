@@ -1655,6 +1655,7 @@ export class RecommendationEngine {
           const artworkUrl = item.track.artworkUrl ?? track.artworkUrl;
           const album = item.track.album ?? track.album;
           const previewUrl = item.track.previewUrl ?? track.previewUrl;
+          const durationSeconds = item.track.durationSeconds ?? track.durationSeconds;
           // One provider calling a song explicit is enough; popularity keeps the best-known reading.
           const explicit =
             item.track.explicit === true || track.explicit === true
@@ -1672,6 +1673,7 @@ export class RecommendationEngine {
             ...(artworkUrl !== undefined ? { artworkUrl } : {}),
             ...(album !== undefined ? { album } : {}),
             ...(previewUrl !== undefined ? { previewUrl } : {}),
+            ...(durationSeconds !== undefined ? { durationSeconds } : {}),
             ...(explicit !== undefined ? { explicit } : {}),
             ...(popularity !== undefined ? { popularity } : {}),
             tags,

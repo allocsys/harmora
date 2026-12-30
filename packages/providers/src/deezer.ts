@@ -74,6 +74,11 @@ function toTracks(body: unknown, tags: readonly string[] = []): Track[] {
     const artworkUrl = isRecord(raw.album) ? str(raw.album.cover_big) : undefined;
     const album = isRecord(raw.album) ? str(raw.album.title) : undefined;
     const previewUrl = str(raw.preview);
+    // Deezer reports the full length in whole seconds; 0 or junk means it doesn't know.
+    const durationSeconds =
+      typeof raw.duration === "number" && Number.isFinite(raw.duration) && raw.duration > 0
+        ? Math.round(raw.duration)
+        : undefined;
     const popularity =
       typeof raw.rank === "number" && raw.rank > 0 ? Math.min(raw.rank / MAX_RANK, 1) : undefined;
     return [
@@ -84,6 +89,7 @@ function toTracks(body: unknown, tags: readonly string[] = []): Track[] {
         ...(artworkUrl ? { artworkUrl } : {}),
         ...(album ? { album } : {}),
         ...(previewUrl ? { previewUrl } : {}),
+        ...(durationSeconds !== undefined && durationSeconds > 0 ? { durationSeconds } : {}),
         ...(typeof raw.explicit_lyrics === "boolean" ? { explicit: raw.explicit_lyrics } : {}),
         ...(popularity !== undefined ? { popularity } : {}),
         externalIds: ids(raw.id),
