@@ -106,6 +106,7 @@ const en = {
   colUnrated: "📌 Named, not rated yet",
   colGems: "💎 Hidden gems I loved",
   exportButton: "📤 Export",
+  exportM3u: "🎧 {name} — {n} songs as a playlist file (.m3u). Links open Deezer, or a YouTube search where there is no Deezer page.",
   more: "…and {n} more. Export sends them all.",
   bubble: "🫧 Bubble score",
   explore: "🗺 Region explorer",
@@ -213,6 +214,7 @@ const fa: typeof en = {
   colUnrated: "📌 نام‌برده، هنوز بدون امتیاز",
   colGems: "💎 گنج‌های کمتر شنیده‌شده‌ای که دوست داشتم",
   exportButton: "📤 خروجی",
+  exportM3u: "🎧 {name} — {n} آهنگ به‌صورت فایل فهرست پخش (.m3u). پیوندها Deezer را باز می‌کنند، یا اگر صفحه‌ای در Deezer نباشد، جست‌وجوی YouTube را.",
   more: "…و {n} مورد دیگر. خروجی همه را می‌فرستد.",
   bubble: "🫧 حباب سلیقه",
   explore: "🗺 گشت‌وگذار کشورها",
@@ -250,6 +252,43 @@ const fa: typeof en = {
   removeHint: "برای برداشتن آهنگ روی آن بزن.",
 };
 
+export interface PlaylistTrack {
+  readonly artist: string;
+  readonly title: string;
+  readonly externalIds?: Readonly<Record<string, string | undefined>>;
+}
+
+const oneLine = (text: string) => text.replace(/[\r\n]+/g, " ").trim();
+
+/** A safe .m3u filename from a list name, keeping Persian and other scripts. */
+export function playlistFilename(name: string): string {
+  const slug = oneLine(name)
+    .replace(/^[^\p{L}\p{N}]+/u, "")
+    .replace(/[^\p{L}\p{N}]+/gu, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60)
+    .replace(/-+$/g, "");
+  return `${slug === "" ? "harmora-playlist" : slug}.m3u`;
+}
+
+/**
+ * An extended M3U playlist. No provider is asked for links: a Deezer page when
+ * the track already carries that id, otherwise a YouTube search for it.
+ */
+export function playlistM3u(name: string, tracks: readonly PlaylistTrack[]): string {
+  const lines = ["#EXTM3U", `#PLAYLIST:${oneLine(name)}`];
+  for (const track of tracks) {
+    const artist = oneLine(track.artist);
+    const title = oneLine(track.title);
+    const deezer = track.externalIds?.deezer;
+    const url = deezer
+      ? `https://www.deezer.com/track/${encodeURIComponent(deezer)}`
+      : `https://www.youtube.com/results?search_query=${encodeURIComponent(`${artist} ${title}`)}`;
+    lines.push(`#EXTINF:-1,${artist} - ${title}`, url);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
 const TEXT: Readonly<Record<Lang, typeof en>> = { en, fa };
 
 export const menuButton = (lang: Lang): Button => ({ text: TEXT[lang].button, callback_data: "m:home" });
@@ -275,6 +314,8 @@ export interface MenuOptions {
   readonly importUser: (chatId: number, user: TelegramUser, text: string) => Promise<void>;
   /** Sends the picture of the listener's last 30 days. */
   readonly wrapped: (chatId: number, user: TelegramUser) => Promise<void>;
+  /** Sends a playlist file (.m3u) as a document. */
+  readonly sendPlaylist: (chatId: number, filename: string, content: string, caption: string) => Promise<void>;
   /** Turns new-release alerts on or off; the language is kept for the messages sent later. */
   readonly setReleaseAlerts: (userId: string, on: boolean, lang: Lang) => Promise<void>;
 }
@@ -282,7 +323,7 @@ export interface MenuOptions {
 /** In the order of the `moods` labels. */
 const MOODS = ["happy", "sad", "calm", "energetic", "romantic", "focus"];
 
-export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, importUser, beforeDelete, wrapped, setReleaseAlerts }: MenuOptions) {
+export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, importUser, beforeDelete, wrapped, sendPlaylist, setReleaseAlerts }: MenuOptions) {
   // What the next typed message is meant to add. In memory only.
   const awaiting = new Map<number, "artist" | "song" | "age" | "avoid" | "import" | "list">();
   /** The song to put on the list whose name is awaited, by person. */
@@ -469,15 +510,20 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
     };
   }
 
-  /** Telegram allows 4096 characters a message; a long list goes out in several. */
+  /** Telegram allows 4096 characters a message; a long list goes out in several, then as a .m3u file. */
   async function exportSongs(chatId: number, user: TelegramUser, key: string): Promise<void> {
     const lang = langOf(user);
+    const t = TEXT[lang];
     const profile = await ensureProfile(user);
     const found = COLLECTIONS[key as keyof typeof COLLECTIONS];
-    const own = async () =>
-      ((await engine.userLists(profile.userId)).find((l) => l.id === key)?.songs ?? []).map((track) => ({ track }));
-    const items = key === "s" ? await engine.likedSongs(profile.userId) : found ? (await engine.collections(profile.userId))[found[1]] : await own();
-    if (items.length === 0) return void (await send(chatId, TEXT[lang].empty));
+    const list = found || key === "s" ? undefined : (await engine.userLists(profile.userId)).find((l) => l.id === key);
+    const items =
+      key === "s"
+        ? await engine.likedSongs(profile.userId)
+        : found
+          ? (await engine.collections(profile.userId))[found[1]]
+          : (list?.songs ?? []).map((track) => ({ track }));
+    if (items.length === 0) return void (await send(chatId, t.empty));
     const chunks: string[] = [];
     let current = "";
     for (const line of items.map(lineOf)) {
@@ -489,6 +535,9 @@ export function createMenu({ engine, send, edit, ensureProfile, langOf, avoid, i
     }
     chunks.push(current);
     for (const chunk of chunks) await send(chatId, chunk);
+    const name = key === "s" ? t.songs : found ? t[found[0]] : (list?.name ?? t.lists);
+    const caption = t.exportM3u.replace("{name}", name).replace("{n}", String(items.length));
+    await sendPlaylist(chatId, playlistFilename(name), playlistM3u(name, items.map(({ track }) => track)), caption);
   }
 
   async function listsHome(lang: Lang, profile: UserProfile): Promise<Screen> {

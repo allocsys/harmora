@@ -554,7 +554,7 @@ export function createBot({
 
   /** With `cardId`, the new batch takes over that card instead of arriving as a new message. */
   const friends = createFriends({ api, engine, store, send, langOf, log });
-  const menu = createMenu({ engine, send, edit, ensureProfile, langOf, avoid, importUser, beforeDelete: friends.forget, wrapped: sendWrapped, setReleaseAlerts });
+  const menu = createMenu({ engine, send, edit, ensureProfile, langOf, avoid, importUser, beforeDelete: friends.forget, wrapped: sendWrapped, sendPlaylist, setReleaseAlerts });
 
   /**
    * `release` lets this person's next updates run while the search goes on, so
@@ -1043,6 +1043,12 @@ export function createBot({
       [{ text: t.calibrateButton, callback_data: "cal" }],
       [menuButton(lang)],
     ]);
+  }
+
+  /** A playlist file (.m3u) as a document; the File name is what Telegram shows. */
+  async function sendPlaylist(chatId: number, filename: string, content: string, caption: string): Promise<void> {
+    const document = new File([content], filename, { type: "audio/x-mpegurl" });
+    await api("sendDocument", { chat_id: chatId, document, caption }, 60_000);
   }
 
   /** The last 30 days as a picture to forward. */
